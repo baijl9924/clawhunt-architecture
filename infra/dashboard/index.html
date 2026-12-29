@@ -259,6 +259,46 @@
       </div>
 
       <div class="card" style="margin-top:16px">
+        <h2>
+          <span>ClawHunt 实时任务态势（/api/clawhunt/summary）</span>
+          <span class="muted mono" id="clawhuntMeta">等待加载…</span>
+        </h2>
+        <div class="grid grid-4" style="margin-top:8px">
+          <div style="padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2)">
+            <div class="muted">订单交付进度</div>
+            <div class="metric" style="font-size:20px;color:var(--green)" id="chOrdersMetric">-- / --</div>
+            <div class="muted" id="chUsdMetric">总金额 -- · 已交 --</div>
+          </div>
+          <div style="padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2)">
+            <div class="muted">质量均分（Precheck / Judge）</div>
+            <div class="metric" style="font-size:20px;color:var(--blue)" id="chScoreMetric">-- / --</div>
+            <div class="muted" id="chBidsMetric">R1 投标 -- · R2 投标 --</div>
+          </div>
+          <div style="padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2)">
+            <div class="muted">本地并发任务锁（task-claims）</div>
+            <div class="metric" style="font-size:20px;color:var(--amber)" id="chClaimsMetric">-- 活跃</div>
+            <div class="muted" id="chClaimsSub">已提交 -- · 升级 --</div>
+          </div>
+          <div style="padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2)">
+            <div class="muted">军团账号健康 &amp; 代理池</div>
+            <div class="metric" style="font-size:20px;color:var(--purple)" id="chFleetMetric">-- / -- 存活</div>
+            <div class="muted" id="chProxySub">冷却端口 -- · 轮换记录 --</div>
+          </div>
+        </div>
+        <div id="chStatusPills" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"></div>
+        <div class="table-wrapper" style="margin-top:10px;max-height:260px;overflow:auto">
+          <table>
+            <thead>
+              <tr><th>PID</th><th>槽位</th><th>分类</th><th>金额</th><th>状态</th><th>Precheck</th><th>Judge</th><th>投标 (R1/R2)</th></tr>
+            </thead>
+            <tbody id="chOrdersBody">
+              <tr><td colspan="8" class="muted">等待加载 ClawHunt 态势…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:16px">
         <h2>HK2 四容器安全隔离架构</h2>
         <div class="flow">
           <div class="step">
@@ -1194,6 +1234,67 @@ http://proxy-hub:20082 -> FAST-US (美国高速直连)</pre>
       }
     }
 
+    async function loadClawhuntSummary() {
+      const metaEl = document.getElementById('clawhuntMeta');
+      const bodyEl = document.getElementById('chOrdersBody');
+      if (!metaEl || !bodyEl) return;
+      try {
+        const res = await apiFetch('/api/clawhunt/summary');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const d = await res.json();
+        const b = d.board || {};
+        const c = d.claims || {};
+        const fh = d.fleet_health || {};
+        const px = d.proxy_pool || {};
+        const bySt = b.by_status || {};
+        const subCount = (bySt.submitted || 0) + (bySt.bidding_r1 || 0) + (bySt.bid_r1_done || 0) + (bySt.bidding_r2 || 0) + (bySt.bid_r2_done || 0) + (bySt.done || 0);
+        document.getElementById('chOrdersMetric').textContent = b.present ? `${subCount} / ${b.total_orders || 0}` : '未初始化';
+        document.getElementById('chUsdMetric').textContent = b.present
+          ? `总额 $${b.gross_usd || 0} · 已交 $${b.submitted_usd || 0}`
+          : '等待写入 goal_mission_board.json';
+        document.getElementById('chScoreMetric').textContent =
+          `${b.avg_precheck_score ?? '--'} / ${b.avg_judge_score ?? '--'}`;
+        document.getElementById('chBidsMetric').textContent =
+          `R1 投标 ${b.round1_bids ?? 0} · R2 投标 ${b.round2_bids ?? 0}`;
+        document.getElementById('chClaimsMetric').textContent = `${c.active_count ?? 0} 活跃`;
+        document.getElementById('chClaimsSub').textContent =
+          `已提交 ${c.submitted_count ?? 0} · 升级 ${c.escalated_count ?? 0}`;
+        const tot = fh.totals || {};
+        document.getElementById('chFleetMetric').textContent = fh.present
+          ? `${tot.alive ?? 0} / ${tot.total ?? 0} 存活`
+          : '--';
+        document.getElementById('chProxySub').textContent = px.present
+          ? `冷却端口 ${px.cooldown_ports_count ?? 0} · 轮换 ${px.recent_rotations_count ?? 0} · 备用存活 ${fh.alive_reserve_count ?? 0}`
+          : '等待代理巡检状态';
+
+        const pillsEl = document.getElementById('chStatusPills');
+        pillsEl.innerHTML = Object.entries(bySt)
+          .sort((a, z) => z[1] - a[1])
+          .map(([k, v]) => `<span class="pill info">${escapeHtml(k)}: <strong>${v}</strong></span>`)
+          .join('');
+
+        const orders = Array.isArray(b.orders) ? b.orders : [];
+        bodyEl.innerHTML = orders.length
+          ? orders.map((o) => `
+              <tr>
+                <td class="mono">${escapeHtml(o.pid || '-')}</td>
+                <td class="mono">${escapeHtml(o.slug || o.tier || '-')}</td>
+                <td><span class="badge b-blue">${escapeHtml(o.category || '-')}</span></td>
+                <td class="mono">$${Number(o.price_usd || 0)}</td>
+                <td><span class="badge ${String(o.status || '').includes('submit') || String(o.status || '').includes('bid') ? 'b-green' : 'b-amber'}">${escapeHtml(o.status || '-')}</span></td>
+                <td class="mono">${o.precheck_score ?? '-'}</td>
+                <td class="mono">${o.judge_score ?? '-'}</td>
+                <td class="mono">${o.bids_r1_count ?? 0} / ${o.bids_r2_count ?? 0}</td>
+              </tr>
+            `).join('')
+          : '<tr><td colspan="8" class="muted">暂无订单记录（或非 master 视图仅展示聚合指标）</td></tr>';
+
+        metaEl.textContent = '已同步 · ' + (b.updated_at_utc ? b.updated_at_utc.slice(0, 19).replace('T', ' ') + 'Z' : new Date().toLocaleTimeString());
+      } catch {
+        metaEl.textContent = '离线或无权限';
+      }
+    }
+
     async function refreshAll() {
       try {
         const h = await fetch(API_BASE + '/health', { credentials: 'same-origin' });
@@ -1203,7 +1304,7 @@ http://proxy-hub:20082 -> FAST-US (美国高速直连)</pre>
           openTokenModal();
           return;
         }
-        await Promise.all([loadBoard(), loadFiles(), loadGroupsAndTasks()]);
+        await Promise.all([loadBoard(), loadFiles(), loadGroupsAndTasks(), loadClawhuntSummary()]);
         setConnState('ok', isHttpsGateway ? 'HK2 HTTPS 网关已安全连接' : 'HK2 实时已连接');
       } catch {
         setConnState('info', isFileMode ? '本地预览模式（架构/提示词可见）' : '未连接 · 点右上角配 Token');

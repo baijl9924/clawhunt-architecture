@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Config-driven deterministic guardrails: claim locks, proxy isolation, secret scan, bid validation, anti-homogenization similarity gate, and stagger pacing."""
-import argparse, fcntl, hashlib, json, os, pathlib, random, re, sys, time
+import argparse, fcntl, hashlib, json, os, pathlib, random, re, sys, time, urllib.parse, urllib.request
 
 GENERIC_SECRET_PATTERNS = [
     ("github_pat", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b")),
@@ -33,10 +33,103 @@ SCOPE_LIMITS = {
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 DEFAULT_CONFIG = SCRIPT_DIR.parent / "config" / "guardrails.json"
-EXAMPLE_CONFIG = SCRIPT_DIR.parent / "config" / "guardrails.example.json"
+DEFAULT_ENV_FILE = pathlib.Path(os.environ.get("BOTARK_ENV_FILE", "/opt/botark-cloud/.env"))
+
+
+def _read_env_file(path: pathlib.Path = DEFAULT_ENV_FILE) -> dict:
+    env = {}
+    if not path.is_file():
+        return env
+    try:
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#") or "=" not in s:
+                continue
+            k, v = s.split("=", 1)
+            env[k.strip()] = v.strip()
+    except Exception:
+        pass
+    return env
+
+
+def _shared_hub_cfg():
+    file_env = _read_env_file()
+    base = (os.environ.get("SHARED_HUB_URL") or file_env.get("SHARED_HUB_URL") or "http://127.0.0.1:18790").rstrip("/")
+    token = os.environ.get("SHARED_TOKEN") or file_env.get("SHARED_TOKEN") or ""
+    return base, token
+
+
+def mirror_to_shared_hub(cfg, action: str, task_id: str, owner: str = "", status: str = "", ttl_min: int = 90, note: str = "", force: bool = False):
+    """Best-effort non-blocking mirror to shared-hub (18790) so claims & SSE stay visible on dashboard.
+    Never fails or delays local atomic flock claims if shared-hub is unreachable."""
+    if os.environ.get("GUARDRAILS_MIRROR_SHARED_HUB", "1").strip() in ("0", "false", "no"):
+        return False
+    # Skip mirroring when running isolated tests against /tmp state files unless SHARED_HUB_URL is explicitly overridden
+    state_str = str(cfg.get("state_file") or "")
+    if state_str.startswith("/tmp/") and not os.environ.get("SHARED_HUB_URL"):
+        return False
+    base, token = _shared_hub_cfg()
+    if not token:
+        return False
+
+    def _req(method: str, path: str, body=None):
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+        data = None
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            resp.read()
+
+    try:
+        if action == "claim":
+            _req(
+                "POST",
+                "/claims",
+                {
+                    "task_id": task_id,
+                    "agent": owner,
+                    "title": note or f"ClawHunt {task_id}",
+                    "group": "fleet",
+                    "ttl_minutes": max(5, min(1440, int(ttl_min))),
+                    "force": bool(force),
+                },
+            )
+        elif action == "release":
+            if status == "submitted":
+                _req(
+                    "POST",
+                    "/claims/done",
+                    {
+                        "task_id": task_id,
+                        "agent": owner or "clawhunt-host",
+                        "result": note or "submitted",
+                        "group": "fleet",
+                        "allow_unclaimed": True,
+                    },
+                )
+            else:
+                q = urllib.parse.urlencode({"task_id": task_id})
+                _req("DELETE", f"/claims?{q}")
+        _req(
+            "POST",
+            "/api/clawhunt/notify",
+            {
+                "event": f"claim_{action}",
+                "task_id": task_id,
+                "owner": owner,
+                "status": status or ("active" if action == "claim" else "released"),
+                "note": note,
+                "actor": "clawhunt-guard",
+            },
+        )
+        return True
+    except Exception:
+        return False
 
 def load_config(config_path):
-    fallback = DEFAULT_CONFIG if DEFAULT_CONFIG.exists() else (EXAMPLE_CONFIG if EXAMPLE_CONFIG.exists() else pathlib.Path("/opt/botark-cloud/guardrails.json"))
+    fallback = DEFAULT_CONFIG if DEFAULT_CONFIG.exists() else pathlib.Path("/opt/botark-cloud/guardrails.json")
     path = pathlib.Path(config_path or os.environ.get("GUARDRAILS_CONFIG") or fallback)
     cfg = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     state_file = pathlib.Path(os.environ.get("GUARDRAILS_STATE_FILE") or cfg.get("stateFile") or "/tmp/task-claims.json")
@@ -352,14 +445,21 @@ def main():
             data["claims"][args.task_id] = claim
             return True, {"ok": True, "claim": claim}
         ok, res = with_locked_json(cfg["state_file"], lambda: {"claims": {}}, op)
+        if ok:
+            res["sharedHubMirrored"] = mirror_to_shared_hub(
+                cfg, "claim", args.task_id, owner=args.owner, status="active", ttl_min=args.ttl_min, note=args.note, force=args.force
+            )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         sys.exit(0 if ok else 2)
 
     if args.cmd == "release":
+        released_owner = ""
         def op(data, now):
+            nonlocal released_owner
             existing = data.get("claims", {}).get(args.task_id)
             if not existing:
                 return True, {"ok": True, "removed": False}
+            released_owner = str(existing.get("owner") or "")
             if args.status in ("submitted", "escalated"):
                 existing["status"] = args.status
                 existing["updatedAt"] = now
@@ -369,6 +469,10 @@ def main():
             data["claims"].pop(args.task_id, None)
             return True, {"ok": True, "removed": True}
         ok, res = with_locked_json(cfg["state_file"], lambda: {"claims": {}}, op)
+        if ok:
+            res["sharedHubMirrored"] = mirror_to_shared_hub(
+                cfg, "release", args.task_id, owner=released_owner, status=args.status, note=args.note
+            )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         sys.exit(0 if ok else 1)
 
@@ -385,11 +489,26 @@ def main():
 
     if args.cmd == "check-env":
         violations = []
+        warnings = []
         for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
             v = os.environ.get(k, "")
             if any(bad.lower() in v.lower() for bad in cfg["forbidden_hosts"]) or any(pref in v for pref in cfg["port_prefixes"]):
                 violations.append(f"Env {k} matches forbidden proxy/host policy")
-        out = {"ok": len(violations) == 0, "violations": violations}
+        file_env = _read_env_file()
+        vnc_bind = (os.environ.get("VNC_BIND_ADDR") or file_env.get("VNC_BIND_ADDR") or "127.0.0.1").strip()
+        if vnc_bind in ("0.0.0.0", "*", "::"):
+            violations.append(f"VNC_BIND_ADDR={vnc_bind} exposes noVNC publicly; bind to 127.0.0.1")
+        cdp_flag = (os.environ.get("BOTARK_ENABLE_CDP") or file_env.get("BOTARK_ENABLE_CDP") or "1").strip()
+        if cdp_flag != "0":
+            warnings.append("BOTARK_ENABLE_CDP is enabled (recommend setting BOTARK_ENABLE_CDP=0 once botark-hub runs upgraded 19480 API)")
+        out = {
+            "ok": len(violations) == 0,
+            "violations": violations,
+            "warnings": warnings,
+            "vncBindAddr": vnc_bind,
+            "botarkCdpEnabled": cdp_flag != "0",
+            "sharedHubConfigured": bool(_shared_hub_cfg()[1]),
+        }
         print(json.dumps(out, ensure_ascii=False, indent=2))
         sys.exit(0 if out["ok"] else 3)
 

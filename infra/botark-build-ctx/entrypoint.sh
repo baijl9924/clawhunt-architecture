@@ -74,17 +74,20 @@ BOTARK_BIN="/opt/botark/botark"
 [ -x "$BOTARK_BIN" ] || BOTARK_BIN="/opt/botark/BotArk"
 
 export BOTARK_REDUCED_MOTION=1
+CDP_ARGS=()
+if [ "${BOTARK_ENABLE_CDP:-1}" = "1" ]; then
+  CDP_ARGS=(--remote-debugging-address=127.0.0.1 --remote-debugging-port=9223)
+fi
 # Keep BotArk running continuously with auto-restart
 while true; do
-  echo "[botark-hub] launching $BOTARK_BIN..."
+  echo "[botark-hub] launching $BOTARK_BIN (cdp=${BOTARK_ENABLE_CDP:-1})..."
   "$BOTARK_BIN" \
     --no-sandbox \
     --disable-gpu \
     --disable-dev-shm-usage \
     --force-prefers-reduced-motion \
     --password-store=gnome-libsecret \
-    --remote-debugging-address=127.0.0.1 \
-    --remote-debugging-port=9223 \
+    "${CDP_ARGS[@]}" \
     --start-maximized || true
   echo "[botark-hub] BotArk exited, restarting in 3s..."
   sleep 3

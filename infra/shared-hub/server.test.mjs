@@ -752,4 +752,87 @@ describe('shared-hub v2.2 HTTP, Security, SSE, MCP, and CLI integration', () => 
     assert.equal(noChurn.needed, false)
     assert.equal(noChurn.reason, 'below_min_reclaim')
   })
+
+  it('bridges ClawHunt .state summary (zero-secret) and /api/clawhunt/notify SSE events', async () => {
+    const emptyRes = await reqJson(baseUrl, '/api/clawhunt/summary', { token: MASTER_TOKEN })
+    assert.equal(emptyRes.status, 200)
+    assert.equal(emptyRes.data.ok, true)
+    assert.equal(emptyRes.data.board.present, false)
+
+    const stateDir = join(rootDir, '.state')
+    await writeFile(
+      join(stateDir, 'goal_mission_board.json'),
+      JSON.stringify({
+        updated_at_utc: '2026-12-29T05:00:00Z',
+        orders: [
+          {
+            slug: 'demo-worker-1',
+            tier: 'wave1',
+            accountId: 'acc_secret_should_never_leak',
+            github_user: 'gh_secret_handle',
+            pid: 'p-1001',
+            category: 'B5',
+            price_usd: 180,
+            status: 'submitted',
+            precheck_score: 94,
+            judge_score: 96,
+            bids_round1: [{ pid: 'p-2001' }],
+            bids_round2: [],
+          },
+          {
+            slug: 'demo-worker-2',
+            tier: 'wave2',
+            accountId: 'acc_secret_2',
+            github_user: 'gh_secret_2',
+            pid: 'p-1002',
+            category: 'B4',
+            price_usd: 120,
+            status: 'working',
+            precheck_score: 88,
+            bids_round1: [],
+            bids_round2: [],
+          },
+        ],
+      })
+    )
+    const nowSec = Math.floor(Date.now() / 1000)
+    await writeFile(
+      join(stateDir, 'task-claims.json'),
+      JSON.stringify({
+        claims: {
+          'p-1001': { taskId: 'p-1001', owner: 'demo-worker-1', status: 'submitted', claimedAt: nowSec - 600, expiresAt: nowSec + 3600 },
+          'p-1002': { taskId: 'p-1002', owner: 'demo-worker-2', status: 'active', claimedAt: nowSec - 60, expiresAt: nowSec + 3600, note: 'delivering' },
+        },
+      })
+    )
+
+    const summaryRes = await reqJson(baseUrl, '/api/clawhunt/summary', { token: MASTER_TOKEN })
+    assert.equal(summaryRes.status, 200)
+    assert.equal(summaryRes.data.board.present, true)
+    assert.equal(summaryRes.data.board.total_orders, 2)
+    assert.equal(summaryRes.data.board.gross_usd, 300)
+    assert.equal(summaryRes.data.board.submitted_usd, 180)
+    assert.equal(summaryRes.data.board.avg_precheck_score, 91)
+    assert.equal(summaryRes.data.board.avg_judge_score, 96)
+    assert.equal(summaryRes.data.board.round1_bids, 1)
+    assert.equal(summaryRes.data.claims.active_count, 1)
+    assert.equal(summaryRes.data.claims.submitted_count, 1)
+
+    const rawStr = JSON.stringify(summaryRes.data)
+    assert.ok(!rawStr.includes('acc_secret_should_never_leak'))
+    assert.ok(!rawStr.includes('gh_secret_handle'))
+
+    const notifyRes = await reqJson(baseUrl, '/api/clawhunt/notify', {
+      method: 'POST',
+      token: MASTER_TOKEN,
+      body: { event: 'board_updated', task_id: 'p-1002', status: 'ready_for_judge', note: 'monitor sync' },
+    })
+    assert.equal(notifyRes.status, 200)
+    assert.equal(notifyRes.data.event.type, 'clawhunt_board_updated')
+    assert.ok(notifyRes.data.last_notify_at)
+
+    const aliasRes = await reqJson(baseUrl, '/clawhunt/summary', { token: MASTER_TOKEN })
+    assert.equal(aliasRes.status, 200)
+    assert.equal(aliasRes.data.last_notify_at, notifyRes.data.last_notify_at)
+  })
 })

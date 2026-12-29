@@ -1284,8 +1284,168 @@ export function createSharedHub(options = {}) {
 
   // --- SSE Event Bus (bounded ring buffer + active subscribers + backpressure drop) ---
   let eventSeq = 0
+  let lastClawhuntNotifyAt = null
   const eventLog = []
   const sseClients = new Set()
+
+  async function readStateJsonSafe(filename) {
+    try {
+      const raw = await readFile(resolve(STATE_DIR, filename), 'utf8')
+      const parsed = JSON.parse(raw)
+      return parsed && typeof parsed === 'object' ? parsed : null
+    } catch {
+      return null
+    }
+  }
+
+  async function buildClawhuntSummary(auth) {
+    const [board, claimsDoc, patrol, accHealth, proxyHealth] = await Promise.all([
+      readStateJsonSafe('goal_mission_board.json'),
+      readStateJsonSafe('task-claims.json'),
+      readStateJsonSafe('main_patrol_latest.json'),
+      readStateJsonSafe('muse-account-health.json'),
+      readStateJsonSafe('proxy-pool-health.json'),
+    ])
+
+    const orders = Array.isArray(board?.orders) ? board.orders : []
+    const byStatus = {}
+    const byCategory = {}
+    let grossUsd = 0
+    let submittedUsd = 0
+    const precheckScores = []
+    const judgeScores = []
+    let r1Total = 0
+    let r2Total = 0
+    const submittedStatuses = new Set(['submitted', 'bidding_r1', 'bid_r1_done', 'bidding_r2', 'bid_r2_done', 'done'])
+
+    const sanitizedOrders = orders.map((o) => {
+      const status = cleanStr(o?.status || 'unknown', 40)
+      const category = cleanStr(o?.category || 'unknown', 20)
+      const priceUsd = Number(o?.price_usd || 0)
+      byStatus[status] = (byStatus[status] || 0) + 1
+      byCategory[category] = (byCategory[category] || 0) + 1
+      if (Number.isFinite(priceUsd) && priceUsd > 0) {
+        grossUsd += priceUsd
+        if (submittedStatuses.has(status)) submittedUsd += priceUsd
+      }
+      if (typeof o?.precheck_score === 'number' && Number.isFinite(o.precheck_score)) {
+        precheckScores.push(o.precheck_score)
+      }
+      if (typeof o?.judge_score === 'number' && Number.isFinite(o.judge_score)) {
+        judgeScores.push(o.judge_score)
+      }
+      const r1Count = Array.isArray(o?.bids_round1) ? o.bids_round1.length : 0
+      const r2Count = Array.isArray(o?.bids_round2) ? o.bids_round2.length : 0
+      r1Total += r1Count
+      r2Total += r2Count
+      return {
+        pid: cleanStr(o?.pid, 40),
+        ...(auth?.role === 'master' ? { slug: cleanStr(o?.slug, 60) } : {}),
+        tier: cleanStr(o?.tier, 30),
+        category,
+        price_usd: Number.isFinite(priceUsd) ? priceUsd : 0,
+        status,
+        precheck_score: typeof o?.precheck_score === 'number' ? o.precheck_score : null,
+        judge_score: typeof o?.judge_score === 'number' ? o.judge_score : null,
+        submitted_at: cleanStr(o?.submitted_at, 60) || null,
+        bids_r1_count: r1Count,
+        bids_r2_count: r2Count,
+      }
+    })
+
+    const avg = (arr) => (arr.length ? Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 100) / 100 : null)
+
+    const nowSec = Math.floor(Date.now() / 1000)
+    const rawClaimsMap = claimsDoc?.claims && typeof claimsDoc.claims === 'object' ? claimsDoc.claims : {}
+    const allClaimEntries = Object.values(rawClaimsMap).filter((c) => c && typeof c === 'object')
+    const activeClaims = []
+    let submittedClaims = 0
+    let escalatedClaims = 0
+    for (const c of allClaimEntries) {
+      if (c.status === 'submitted') submittedClaims += 1
+      else if (c.status === 'escalated') escalatedClaims += 1
+      else if (c.status === 'active' && Number(c.expiresAt || 0) > nowSec) {
+        activeClaims.push({
+          taskId: cleanStr(c.taskId, 80),
+          ...(auth?.role === 'master' ? { owner: cleanStr(c.owner, 60) } : {}),
+          status: 'active',
+          claimedAt: Number(c.claimedAt || 0),
+          expiresAt: Number(c.expiresAt || 0),
+          note: cleanStr(c.note, 200),
+        })
+      }
+    }
+
+    const nowMs = Date.now()
+    let activeCooldownCount = 0
+    if (proxyHealth?.port_cooldowns && typeof proxyHealth.port_cooldowns === 'object') {
+      for (const exp of Object.values(proxyHealth.port_cooldowns)) {
+        const ts = Date.parse(String(exp || ''))
+        if (Number.isFinite(ts) && ts > nowMs) activeCooldownCount += 1
+      }
+    }
+
+    return {
+      ok: true,
+      version: HUB_VERSION,
+      generated_at: new Date().toISOString(),
+      last_notify_at: lastClawhuntNotifyAt,
+      board: {
+        present: Boolean(board),
+        updated_at_utc: board?.updated_at_utc || null,
+        total_orders: orders.length,
+        by_status: byStatus,
+        by_category: byCategory,
+        gross_usd: Math.round(grossUsd * 100) / 100,
+        submitted_usd: Math.round(submittedUsd * 100) / 100,
+        avg_precheck_score: avg(precheckScores),
+        avg_judge_score: avg(judgeScores),
+        round1_bids: r1Total,
+        round2_bids: r2Total,
+        orders: auth?.role === 'master' ? sanitizedOrders : sanitizedOrders.slice(0, 0),
+      },
+      claims: {
+        present: Boolean(claimsDoc),
+        active_count: activeClaims.length,
+        submitted_count: submittedClaims,
+        escalated_count: escalatedClaims,
+        total_count: allClaimEntries.length,
+        active: activeClaims,
+      },
+      patrol: patrol
+        ? {
+            present: true,
+            ts_cst: cleanStr(patrol.ts_cst, 60) || null,
+            open_work_count: Array.isArray(patrol.open_work) ? patrol.open_work.length : Number(patrol.open_work || 0),
+            pending_bids_count: Array.isArray(patrol.pending_bids)
+              ? patrol.pending_bids.length
+              : Number(patrol.pending_bids || 0),
+            act_now_count: Array.isArray(patrol.act_now) ? patrol.act_now.length : Number(patrol.act_now || 0),
+            outcomes_total: Number(patrol.outcomes_total || 0),
+            outcomes_decided: Number(patrol.outcomes_decided || 0),
+            outcomes_selected: Number(patrol.outcomes_selected || 0),
+          }
+        : { present: false },
+      fleet_health: accHealth?.summary?.totals
+        ? {
+            present: true,
+            updated_at_utc: accHealth.updated_at_utc || accHealth.summary.updated_at_utc || null,
+            totals: accHealth.summary.totals,
+            alive_reserve_count: Number(accHealth.summary.alive_reserve_count || 0),
+          }
+        : { present: false },
+      proxy_pool: proxyHealth
+        ? {
+            present: true,
+            updated_at_utc: proxyHealth.updated_at_utc || null,
+            cooldown_ports_count: activeCooldownCount,
+            recent_rotations_count: Array.isArray(proxyHealth.rotations) ? proxyHealth.rotations.length : 0,
+            last_patrol_at: proxyHealth.last_patrol?.at || null,
+            last_refresh_at: proxyHealth.last_refresh?.at || null,
+          }
+        : { present: false },
+    }
+  }
 
   function matchesEventFilter(client, evt) {
     if (client.types && client.types.size > 0 && !client.types.has(evt.type)) return false
@@ -3454,6 +3614,33 @@ export function createSharedHub(options = {}) {
         const capFilter = cleanStr(url.searchParams.get('capability'), 60)
         const agents = buildAgentCapabilityCards(groupFilter, capFilter)
         return json(res, 200, { ok: true, version: HUB_VERSION, count: agents.length, agents })
+      }
+
+      // ---- ClawHunt Operational Telemetry Bridge (/clawhunt/summary, /api/clawhunt/summary, /api/clawhunt/notify) ----
+      if (
+        req.method === 'GET' &&
+        (url.pathname === '/clawhunt/summary' || url.pathname === '/api/clawhunt/summary')
+      ) {
+        return json(res, 200, await buildClawhuntSummary(auth))
+      }
+
+      if (
+        req.method === 'POST' &&
+        (url.pathname === '/clawhunt/notify' || url.pathname === '/api/clawhunt/notify')
+      ) {
+        const body = await readJson(req, 8 * 1024)
+        const rawEvt = cleanStr(body.event || 'update', 40).toLowerCase()
+        const safeEvt = rawEvt.replace(/[^a-z0-9_.-]+/g, '_') || 'update'
+        lastClawhuntNotifyAt = new Date().toISOString()
+        const evt = emitHubEvent(`clawhunt_${safeEvt}`, {
+          group: 'fleet',
+          task_id: cleanStr(body.task_id, 120),
+          owner: cleanStr(body.owner, 60),
+          status: cleanStr(body.status, 40),
+          note: cleanStr(body.note, 240),
+          actor: auth.role === 'master' ? cleanStr(body.actor, 60) || 'host' : auth.agent,
+        })
+        return json(res, 200, { ok: true, event: evt, last_notify_at: lastClawhuntNotifyAt })
       }
 
       // ---- Real-Time Event Stream (GET /events, SSE + bounded replay + per-agent isolation) ----

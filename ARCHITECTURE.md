@@ -1,14 +1,14 @@
 # ClawHunt + BotArk Multi-Agent Fleet Architecture
 
-> **Full 4-Layer Architecture Review Edition (Sanitized, ~32.7k LOC)**: Combines the custom BotArk encirclement & Auto-Pilot engine (`botark-custom/`), the 24/7 cloud host infrastructure (`infra/`), the ClawHunt fleet orchestration & anti-homogenization guardrails (`scripts/` + `sandbox-scripts/`), and the standalone Harbor benchmark audit suite (`harbor_kit/`). All live operational rosters, proxy subscription feeds, server IPs, API keys, and financial ledgers have been stripped or replaced with RFC-5737 / demo placeholders.
+> **Full 4-Layer Architecture Review Edition (Sanitized, 91 files / ~37.3k LOC)**: Combines the custom BotArk encirclement, unified `19480` Control API/MCP server & Auto-Pilot engine (`botark-custom/`), the 24/7 cloud host infrastructure (`infra/`), the ClawHunt fleet orchestration & anti-homogenization guardrails (`scripts/` + `sandbox-scripts/`), and the standalone Harbor benchmark audit suite (`harbor_kit/`). All live operational rosters, proxy subscription feeds, server IPs, API keys, and financial ledgers have been stripped or replaced with RFC-5737 / demo placeholders.
 
 ## 1. End-to-End 4-Layer System Architecture
 
-The production stack is organized into **4 decoupled layers** spanning ~84 files (~32,700 lines of core logic and unit tests):
+The production stack is organized into **4 decoupled layers** spanning 91 files (~37,300 lines of core logic and unit tests):
 
-1. **Layer 1 — BotArk Custom Encirclement & Auto-Pilot Engine (`botark-custom/`, ~14.6k LOC)**: Custom extensions authored on top of upstream BotArk (`v0.16–v0.22`) providing the 5-Layer Auto-Pilot + Bold LLM Tactical Commander, loop/budget guards, circuit breaker, `boardCursor` incremental `BOARD.md` push sync, Anti-Wipe `SOUL.md`/`MEMORY.md` anchor-merge sync, Sentinel Auto-Approve risk filter, Proxy Quarantine + duplicate exit-IP detection, account proxy lease backoff, group isolation, Shared-Hub SSE bridge, and headless Linux x64 cloud runtime.
-2. **Layer 2 — Cloud Host Infrastructure & Proxy/Coordination Hub (`infra/`, ~8.6k LOC)**: 3-container Docker Compose topology (`proxy-hub` Mihomo gateway + `shared-hub` Node.js atomic collaboration & MCP server + `botark-hub` headless runtime), live operations dashboard (`dashboard/index.html`), and the automated Meta-Muse dual-tier proxy pool guardian (`proxy-pool-guardian.py`).
-3. **Layer 3 — ClawHunt Fleet Orchestration & Guardrails (`scripts/` + `sandbox-scripts/`, ~5.3k LOC)**: Host control plane and isolated sandbox execution scripts enforcing zero host-to-ClawHunt API calls, single-account operator-assisted Device OAuth, symmetric bottom-600 MinHash cross-account similarity (`<= 0.35`, bucketed per `kind`), owner-aware sibling identity leak scans, and 12×6 orthogonal persona & delivery engineering fingerprint diversification.
+1. **Layer 1 — BotArk Custom Encirclement, Unified `19480` Control API & Auto-Pilot Engine (`botark-custom/`, ~18.2k LOC)**: Custom extensions authored on top of upstream BotArk (`v0.16–v0.29-muse-only`) providing the authenticated `19480` HTTP/MCP Muse Control API (`museControlApi.ts`, `museControlBridge.ts`, `museControl.ts` — lifecycle, groups, sandbox `fs.*`/`rpc`, `refresh-quota`, and proxy pool management with `BOTARK_ENABLE_CDP=0` gating), the 5-Layer Auto-Pilot + Bold LLM Tactical Commander, loop/budget guards, circuit breaker, `boardCursor` incremental `BOARD.md` push sync, Anti-Wipe `SOUL.md`/`MEMORY.md` anchor-merge sync, Sentinel Auto-Approve risk filter, Proxy Quarantine + duplicate exit-IP detection, account proxy lease backoff, group isolation, Shared-Hub SSE bridge, and headless Linux x64 cloud runtime.
+2. **Layer 2 — Cloud Host Infrastructure & Proxy/Coordination Hub (`infra/`, ~9.1k LOC)**: 3-container Docker Compose topology (`proxy-hub` Mihomo gateway + `shared-hub` Node.js atomic collaboration, MCP & ClawHunt telemetry server + `botark-hub` headless runtime), live operations dashboard (`dashboard/index.html` with `/api/clawhunt/summary`), and the automated Meta-Muse dual-tier proxy pool guardian (`proxy-pool-guardian.py`, `19480` HTTP primary with graceful CDP fallback).
+3. **Layer 3 — ClawHunt Fleet Orchestration & Guardrails (`scripts/` + `sandbox-scripts/`, ~5.5k LOC)**: Host control plane and isolated sandbox execution scripts enforcing zero host-to-ClawHunt API calls, single-account operator-assisted Device OAuth, `19480`-first `muse_rpc.py`/`muse-ctl.py`, `fcntl.flock` atomic mission board merging + `shared-hub` event mirroring (`guardrails.py`, `monitor_goal.py`), symmetric bottom-600 MinHash cross-account similarity (`<= 0.35`, bucketed per `kind`), owner-aware sibling identity leak scans, and 12×6 orthogonal persona & delivery engineering fingerprint diversification.
 4. **Layer 4 — Verification & Host Judge Gate (`harbor_kit/` + `scripts/judge_audit.py`, ~4.5k LOC)**: Independent two-stage delivery approval gate (`precheck` -> Host Judge `judge_approval_{pid}.json` locked to `commit_sha` -> `submit`) powered by polyglot SPDX/secret/PII compliance scanning, Kahn DAG/milestone/trace validation, zero-dependency YAML 1.2 rubric grading, SHA-256 manifests, and mandatory cold Docker builds (`docker compose build --no-cache`).
 
 ```mermaid
@@ -18,25 +18,26 @@ flowchart TD
         AA["Sentinel Auto-Approve & Risk Classifier (autoApprove.ts / museApprovals.ts)"]
         SYNC["boardCursor Sync & Anti-Wipe Anchor-Merge (boardSync.ts / museMemorySync.ts)"]
         PQ["Proxy Quarantine, Dup-IP & Lease Backoff (proxyQuarantine.ts / accountProxy.ts)"]
+        API19480["19480 Authenticated HTTP/MCP Control API (museControlApi.ts / museControlBridge.ts)"]
         CP["Native Muse Noise Gateway & Control Plane (controlPlane.ts / gateway.ts)"]
         VAULT["Security Vault & Shared-Hub SSE Bridge (securityVault.ts)"]
     end
 
     subgraph L2["Layer 2: Cloud Host Infrastructure (infra/)"]
-        SH["shared-hub/server.mjs (Claims, Reservations, BOARD.md, SSE, MCP)"]
+        SH["shared-hub/server.mjs (Claims, BOARD.md, SSE, MCP, /api/clawhunt/summary)"]
         PG["scripts/proxy-pool-guardian.py (Dual-Tier Mihomo Probe & Auto-Rotate)"]
         PH["proxy-hub (Mihomo Gateway Ports)"]
-        DASH["dashboard/index.html (Live Fleet Monitor)"]
+        DASH["dashboard/index.html (Live Fleet & ClawHunt Monitor)"]
         RELAY["opencode-go-relay.mjs (LLM Commander Relay)"]
     end
 
     subgraph L3["Layer 3: ClawHunt Orchestrator & Guardrails (scripts/)"]
-        GUARD["guardrails.py (Locks, Pacing, Bottom-k MinHash, Owner-Aware Leak Scan)"]
+        GUARD["guardrails.py (flock Locks + Shared-Hub Mirror, Bottom-k MinHash, Env Check)"]
         PERS["personas.py (12 Writing Styles x 6 Delivery Layouts)"]
         BID_D["dispatch_bidding.py (Offline Cache / Sandbox Spec Delegation)"]
         DEL_D["dispatch_delivery.py (Diversified Briefs & Stagger)"]
-        MON["monitor_goal.py (Zero-Chat Native RPC Poll)"]
-        RPC["muse_rpc.py & muse-ctl.py (Native fs.* RPC)"]
+        MON["monitor_goal.py (Atomic flock Merge + Shared-Hub Notify)"]
+        RPC["muse_rpc.py & muse-ctl.py (19480 HTTP Primary / CDP Fallback)"]
     end
 
     subgraph L4["Layer 4: Host Judge & Harbor Kit (judge_audit.py + harbor_kit/)"]
@@ -59,9 +60,12 @@ flowchart TD
     AP <--> SYNC
     VAULT <-->|"SSE Push & Tail-Read"| SH
     DASH <--> SH
+    GUARD -.->|"Best-Effort Mirror & Notify"| SH
+    MON -.->|"SSE Board Notify"| SH
     PG <-->|"Dual-Target Probe & Sync"| PH
-    PG <-->|"Native IPC"| CP
+    PG <-->|"19480 HTTP (CDP Fallback)"| API19480
     PQ --> CP
+    API19480 <--> CP
 
     BID_D --> RPC
     DEL_D --> RPC
@@ -70,7 +74,7 @@ flowchart TD
     JUDGE --> GUARD
     JUDGE --> DK
     JUDGE --> RPC
-    RPC <-->|"Native fs.list / fs.read / fs.write"| CP
+    RPC <-->|"19480 HTTP fs.* / rpc / groups / proxy"| API19480
     CP <-->|"Isolated Noise Tunnel"| Sandbox
 
     S_FETCH --> EXT_CH
@@ -138,22 +142,22 @@ sequenceDiagram
 
 ---
 
-## 4. Complete Module Inventory (~84 Files / ~32.7k LOC)
+## 4. Complete Module Inventory (91 Files / ~37.3k LOC)
 
 | Directory | Scope & Highlights |
 | --- | --- |
-| `botark-custom/` | **31 files (~14.6k LOC)**: 5-Layer Auto-Pilot (`autoPilot.ts`, `autoPilotGuards.ts`), Sentinel Auto-Approve (`autoApprove.ts`, `museApprovals.ts`), `boardCursor` (`boardSync.ts`), Anti-Wipe Anchor-Merge (`museMemorySync.ts`), Group Policy (`groupPolicy.ts`), Proxy Quarantine & Health (`proxyQuarantine.ts`, `proxyHealthCheck.ts`, `accountProxy.ts`), Security Vault & SSE Bridge (`securityVault.ts`), Native Noise Gateway & Control Plane (`controlPlane.ts`, `gateway.ts`), Cloud Runtime (`Dockerfile`, `entrypoint.sh`, `opencode-go-relay.mjs`, `AUTOPILOT-OPS.md`), plus full unit test suites. |
-| `infra/` | **13 files (~8.6k LOC)**: `docker-compose.yml`, `shared-hub/server.mjs` + `server.test.mjs`, `scripts/proxy-pool-guardian.py`, `dashboard/index.html`, `botark-build-ctx/`, `check-botark.py`, `backup-botark.sh`, `disk-hygiene.sh`, `.env.example`, `proxy-hub/feeds.example.json`. |
-| `scripts/` | **13 files (~3.3k LOC)**: `guardrails.py`, `personas.py`, `muse_rpc.py`, `muse-ctl.py`, `dispatch_bidding.py`, `dispatch_delivery.py`, `audit_bids.py`, `judge_audit.py`, `monitor_goal.py`, `gh_device_bridge.py`, `validate_wave2.py`, `ch_client.py`, `claw_patrol.py`. |
+| `botark-custom/` | **38 files (~18.2k LOC)**: Unified `19480` HTTP/MCP Muse Control API & Bridge (`museControlApi.ts`, `museControlBridge.ts`, `museControl.ts`, `runtimeModes.ts`, `statusProtocol.ts` + tests), 5-Layer Auto-Pilot (`autoPilot.ts`, `autoPilotGuards.ts`), Sentinel Auto-Approve (`autoApprove.ts`, `museApprovals.ts`), `boardCursor` (`boardSync.ts`), Anti-Wipe Anchor-Merge (`museMemorySync.ts`), Group Policy (`groupPolicy.ts`), Proxy Quarantine & Health (`proxyQuarantine.ts`, `proxyHealthCheck.ts`, `accountProxy.ts`), Security Vault & SSE Bridge (`securityVault.ts`), Native Noise Gateway & Control Plane (`controlPlane.ts`, `gateway.ts`), Cloud Runtime (`Dockerfile`, `entrypoint.sh` with `BOTARK_ENABLE_CDP` gating, `opencode-go-relay.mjs`, `AUTOPILOT-OPS.md`), plus full unit test suites. |
+| `infra/` | **13 files (~9.1k LOC)**: `docker-compose.yml` (loopback-only `127.0.0.1` bindings + `BOTARK_ENABLE_CDP`), `shared-hub/server.mjs` + `server.test.mjs` (16 unit tests incl. `/api/clawhunt/summary` & `/api/clawhunt/notify`), `scripts/proxy-pool-guardian.py` (`19480` HTTP primary), `dashboard/index.html` (live ClawHunt mission telemetry), `botark-build-ctx/`, `check-botark.py`, `backup-botark.sh`, `disk-hygiene.sh`, `.env.example`, `proxy-hub/feeds.example.json`. |
+| `scripts/` | **13 files (~3.8k LOC)**: `guardrails.py`, `personas.py`, `muse_rpc.py`, `muse-ctl.py`, `dispatch_bidding.py`, `dispatch_delivery.py`, `audit_bids.py`, `judge_audit.py`, `monitor_goal.py`, `gh_device_bridge.py`, `validate_wave2.py`, `ch_client.py`, `claw_patrol.py`. |
 | `sandbox-scripts/` | **7 files (~1.7k LOC)**: Worker-side scripts executed strictly inside isolated cloud sandboxes (`muse_onboard.py`, `muse_fetch_queue.py`, `fetch_specs_batch.py`, `muse_bid_runner.py`, `muse_deliver.py`, `muse_status_check.py`, `ch_live_status.py`). |
 | `harbor_kit/` | **8 files (~3.8k LOC)**: Standalone MIT audit suite (`check_licenses.py`, `verify_milestones.py`, `rubric_engine.py`, `sha256_manifest.py`, `run_audit.sh`, `test_harbor_kit.py` — 15 unit tests). |
 | `config/`, `docs/`, `.agents/`, `data/` | Sanitized guardrails template, Gold-V2 bid spec, ClawHunt API spec, agent runbooks, and schema stubs. |
 
 ---
 
-## 5. Known Architectural Trade-offs & Review Focus Areas
+## 5. Interface Architecture & Remaining Review Focus Areas
 
-1. **Dual-Track Host-to-BotArk Transport (`19480` HTTP/MCP vs `9223` CDP)**: While lifecycle & chat ops (`muse-ctl.py`: `list`/`wake`/`sleep`/`send`/`messages`/`escalations`) use the authenticated `19480` REST/MCP Control API (shipped in runtime image `v0.29-muse-only`), filesystem RPCs (`scripts/muse_rpc.py`) and proxy health snapshots (`infra/scripts/proxy-pool-guardian.py`) still shell out via `docker exec` + raw WebSocket CDP (`9223`) into the Electron renderer store (`window.__botarkOps.useBotStore`). Promoting `fs.*`, `groups`, `refreshQuota`, and proxy rotation into the `19480` HTTP/MCP API would eliminate renderer coupling and per-call subprocess overhead (note: `botark-custom/src/main/muse-native/controlPlane.ts` is the upstream `muse.ai` wake/lease/token client, distinct from the local `19480` API server).
-2. **State Storage Scaling & Control-Plane Split**: ClawHunt host scripts write `fcntl.flock`-protected local JSON files (`task-claims.json`, `bid-fingerprints.json`, `goal_mission_board.json`) independently from `infra/shared-hub/server.mjs` (`18790` HTTP/SSE/MCP). Consolidating mission state behind `shared-hub` (or SQLite WAL) would unify dashboard visibility and replace serial polling with SSE event delivery.
+1. **Unified `19480` HTTP/MCP Control Plane & CDP Retirement Path (Implemented)**: All host-to-BotArk operations — lifecycle (`list`/`wake`/`sleep`/`send`/`messages`/`escalations`), group status (`GET /v1/groups`), sandbox filesystem & RPC (`GET /v1/muses/:target/fs/list`, `POST /v1/muses/:target/fs/{read,write}`, `POST /v1/muses/:target/rpc`), non-waking quota & liveness probes (`POST /v1/muses/:target/refresh-quota`), and proxy pool orchestration (`GET /v1/proxy-pool`, `POST /v1/proxy-pool/{test,import}`, `GET|POST /v1/muses/:target/proxy`) — are now exposed on the authenticated `19480` HTTP/MCP API (`botark-custom/src/main/muse/museControlApi.ts` + `museControlBridge.ts`). Host callers (`scripts/muse_rpc.py`, `scripts/muse-ctl.py`, `infra/scripts/proxy-pool-guardian.py`) prefer `19480` HTTP first and fall back to CDP (`9223`) only on HTTP 404/501 during rolling upgrades. Once `botark-hub` is rebuilt from the upgraded branch, setting `BOTARK_ENABLE_CDP=0` disables Electron's debug socket completely (`entrypoint.sh`).
+2. **ClawHunt `.state/` ↔ `shared-hub` (`18790`) Telemetry & Event Bridge (Implemented)**: Local `fcntl.flock` atomic files (`task-claims.json`, `goal_mission_board.json`) remain the fail-safe authoritative locks (zero single-point-of-failure if `shared-hub` restarts), while `shared-hub` exposes authenticated zero-secret `GET /api/clawhunt/summary` and `POST /api/clawhunt/notify` SSE push endpoints, surfaced live on `infra/dashboard/index.html`. Both `guardrails.py` (`claim`/`release`) and `monitor_goal.py` (atomic `flock` merge) mirror changes best-effort to `18790`.
 3. **Cross-Model Bid Critique Automation**: Automating multi-model blind review + targeted single-round PATCH against `instant_review.weakest` inside the fleet bidding loop would raise fleet first-pass `PASSED` rates toward single-account benchmarks.
 4. **Settlement & Working-Capital Gating**: Given platform payout holds (96h inspection) and monthly manual settlement cycles, fleet expansion should be gated automatically on settled-cash and rework-rate telemetry rather than bid throughput alone.

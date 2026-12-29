@@ -124,6 +124,14 @@ def main():
     p_rpc.add_argument("method")
     p_rpc.add_argument("--params", default="{}", help="JSON object string")
 
+    p_rq = sub.add_parser("refresh-quota", help="Run non-waking quota & liveness probe on a Muse account")
+    p_rq.add_argument("target")
+
+    p_gp = sub.add_parser("get-proxy", help="Inspect active proxy binding for a Muse account")
+    p_gp.add_argument("target")
+
+    sub.add_parser("proxy-pool", help="List BotArk proxy pool entries")
+
     args = p.parse_args()
     if args.cmd == "health":
         code, res = api_call(args, "GET", "/healthz", require_auth=False)
@@ -217,6 +225,15 @@ def main():
         code = 200 if res.get("ok") else 500
     elif args.cmd == "rpc":
         res = muse_rpc.rpc_call(args.target, args.method, json.loads(args.params))
+        code = 200 if res.get("ok") else 500
+    elif args.cmd == "refresh-quota":
+        res = muse_rpc.refresh_quota(args.target)
+        code = 200 if res.get("ok") else 500
+    elif args.cmd == "get-proxy":
+        res = muse_rpc.get_proxy(args.target)
+        code = 200 if res.get("ok") else 500
+    elif args.cmd == "proxy-pool":
+        res = muse_rpc.list_proxy_pool()
         code = 200 if res.get("ok") else 500
     print(json.dumps(res, ensure_ascii=False, indent=2))
     if not (200 <= code < 300):

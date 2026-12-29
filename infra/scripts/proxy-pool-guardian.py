@@ -172,6 +172,80 @@ def save_state(state: dict, merge_keys: tuple[str, ...] | None = None):
 
 
 def botark_snapshot(active_groups: list[str], timeout: int = 35) -> dict:
+    # Primary path: authenticated BotArk 19480 HTTP Control API (zero CDP, zero docker exec)
+    if muse_rpc.has_extended_http_api() or not muse_rpc._allow_cdp_fallback():
+        muses_res = muse_rpc.list_muses(timeout=min(20, timeout))
+        pool_res = muse_rpc.list_proxy_pool(timeout=min(20, timeout))
+        if muses_res.get("ok") and pool_res.get("ok"):
+            group_set = set(active_groups)
+            raw_pool = pool_res.get("items") or []
+            active_accounts = []
+            all_accounts_by_id = {}
+            all_aids = []
+            for m in muses_res.get("muses") or []:
+                aid = m.get("accountId")
+                if not aid:
+                    continue
+                all_aids.append(aid)
+                gname = m.get("groupName") or ""
+                row = {
+                    "accountId": aid,
+                    "botId": m.get("botId") or "",
+                    "name": m.get("name") or "",
+                    "group": gname,
+                    "status": m.get("status") or "unknown",
+                    "dormant": bool(m.get("dormant")),
+                    "typing": bool(m.get("typing")),
+                    "detail": m.get("statusDetail") or "",
+                }
+                all_accounts_by_id[aid] = row
+                if gname in group_set:
+                    active_accounts.append(row)
+
+            actual_owner_by_port = {}
+            actual_port_by_aid = {}
+
+            def _fetch_proxy(aid: str):
+                try:
+                    gp = muse_rpc.get_proxy(aid, timeout=15)
+                    cfg = gp.get("proxy") if isinstance(gp, dict) and gp.get("ok") else None
+                    if isinstance(cfg, dict):
+                        p = int(cfg.get("port") or 0)
+                        host = cfg.get("host") or ""
+                        if p > 0 and (host == "proxy-hub" or not host):
+                            return aid, p
+                except Exception:
+                    pass
+                return aid, 0
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+                for aid, p in pool.map(_fetch_proxy, all_aids):
+                    if p > 0:
+                        actual_port_by_aid[aid] = p
+                        actual_owner_by_port.setdefault(p, aid)
+
+            pool_items = []
+            for it in raw_pool:
+                port = int(it.get("port") or 0)
+                pool_items.append({
+                    "id": it.get("id"),
+                    "mode": it.get("mode"),
+                    "host": it.get("host"),
+                    "port": port,
+                    "assignedAccountId": actual_owner_by_port.get(port),
+                })
+            return {
+                "ok": True,
+                "transport": "http_19480",
+                "poolItems": pool_items,
+                "activeAccounts": active_accounts,
+                "allAccountsById": all_accounts_by_id,
+                "actualPortByAid": actual_port_by_aid,
+            }
+        if not muse_rpc._allow_cdp_fallback():
+            raise RuntimeError(f"botark_snapshot_http_failed: muses={muses_res.get('error')} pool={pool_res.get('error')}")
+
+    # Legacy CDP fallback (only while running pre-upgrade botark-hub container)
     js = f"""(async () => {{
   const st = window.__botarkOps?.useBotStore?.getState?.() || {{}};
   const groupNames = new Set({json.dumps(active_groups)});
@@ -233,17 +307,37 @@ def botark_snapshot(active_groups: list[str], timeout: int = 35) -> dict:
 def botark_test_pool(pool_ids: list[str], timeout: int = 90) -> dict:
     if not pool_ids:
         return {}
-    js = f"""(async () => {{
-  const res = await window.electron.muse.testProxyPool({json.dumps(pool_ids)});
-  return res || {{}};
-}})()"""
-    out = muse_rpc.eval_botark_js(js, timeout=timeout)
-    return out if isinstance(out, dict) else {}
+    out = muse_rpc.test_proxy_pool(pool_ids, timeout=timeout)
+    if isinstance(out, dict) and out.get("ok") and isinstance(out.get("results"), dict):
+        return out["results"]
+    return {}
 
 
 def botark_swap_account_proxy(aid: str, new_port: int, old_port: int | None, donor_aid: str | None = None) -> dict:
     """Assign `new_port` to `aid`. If `donor_aid` held `new_port` (dormant account), give it `old_port`."""
-    js = f"""(async () => {{
+    saved_port = None
+    if muse_rpc.has_extended_http_api() or not muse_rpc._allow_cdp_fallback():
+        if donor_aid and old_port:
+            r_donor = muse_rpc.set_proxy(
+                donor_aid,
+                {"mode": "http", "host": "proxy-hub", "port": int(old_port)},
+                disconnect_first=False,
+                timeout=20,
+            )
+            if not r_donor.get("ok"):
+                return {"ok": False, "error": f"donor_set_proxy_failed: {r_donor}"}
+        r_save = muse_rpc.set_proxy(
+            aid,
+            {"mode": "http", "host": "proxy-hub", "port": int(new_port)},
+            disconnect_first=True,
+            timeout=30,
+        )
+        saved = r_save.get("proxy") if isinstance(r_save, dict) else None
+        saved_port = (saved or {}).get("port") if isinstance(saved, dict) else None
+        if not r_save.get("ok") or int(saved_port or 0) != int(new_port):
+            return {"ok": False, "error": r_save}
+    else:
+        js = f"""(async () => {{
   try {{
     await window.electron.muse.disconnect({json.dumps(aid)}).catch(() => void 0);
     if ({json.dumps(donor_aid)} && {json.dumps(old_port)}) {{
@@ -255,9 +349,10 @@ def botark_swap_account_proxy(aid: str, new_port: int, old_port: int | None, don
     return {{ ok: false, error: String(e) }};
   }}
 }})()"""
-    res = muse_rpc.eval_botark_js(js, timeout=30)
-    if not isinstance(res, dict) or not res.get("ok"):
-        return {"ok": False, "error": res}
+        res = muse_rpc.eval_botark_js(js, timeout=30)
+        if not isinstance(res, dict) or not res.get("ok"):
+            return {"ok": False, "error": res}
+        saved_port = res.get("savedPort")
     # Wake account cleanly via muse-ctl
     p = subprocess.run(["muse-ctl", "wake", aid, "--wait-ms", "15000"], capture_output=True, text=True, timeout=30)
     wake_status = None
@@ -265,7 +360,7 @@ def botark_swap_account_proxy(aid: str, new_port: int, old_port: int | None, don
         wake_status = json.loads(p.stdout).get("status")
     except Exception:
         pass
-    return {"ok": True, "savedPort": res.get("savedPort"), "wakeStatus": wake_status}
+    return {"ok": True, "savedPort": saved_port, "wakeStatus": wake_status}
 
 
 def is_cooldown_detail(detail: str) -> bool:
@@ -463,6 +558,65 @@ def botark_probe_accounts(
     """Run lightweight non-waking refreshQuota + status (+ listFiles for active accounts only) in BotArk."""
     if not targets:
         return []
+    # Primary path: authenticated BotArk 19480 HTTP Control API
+    if muse_rpc.has_extended_http_api() or not muse_rpc._allow_cdp_fallback():
+        conc = max(1, min(8, int(concurrency)))
+
+        def _probe_one(item: dict) -> dict:
+            t0 = time.monotonic()
+            aid = item["accountId"]
+            rq = None
+            ls = None
+            err = None
+            try:
+                resp = muse_rpc.refresh_quota(aid, timeout=20)
+                if resp.get("ok"):
+                    rq = resp.get("quota") if isinstance(resp.get("quota"), dict) else {}
+                    ls = resp.get("liveStatus") if isinstance(resp.get("liveStatus"), dict) else None
+                else:
+                    err = str(resp.get("message") or resp.get("error") or "refresh_quota_failed")
+            except Exception as e:
+                err = str(e)
+
+            fs_ok = None
+            fs_err = None
+            if aid in check_fs_aids and isinstance(rq, dict) and rq.get("success"):
+                try:
+                    fr = muse_rpc.fs_list(aid, ".", timeout=15)
+                    fs_ok = bool(fr.get("ok"))
+                    if not fs_ok:
+                        fs_err = str(fr.get("message") or fr.get("error") or "fs_list_failed")
+                except Exception as e:
+                    fs_ok = False
+                    fs_err = str(e)
+
+            sub = (rq.get("subscription") or {}) if isinstance(rq, dict) else {}
+            usage = (sub.get("usage") or {}) if isinstance(sub, dict) else {}
+            return {
+                "accountId": aid,
+                "name": item.get("name"),
+                "group": item.get("group"),
+                "proxyPort": item.get("proxyPort"),
+                "ms": int((time.monotonic() - t0) * 1000),
+                "ok": bool(isinstance(rq, dict) and rq.get("success")),
+                "errorCode": rq.get("errorCode") if isinstance(rq, dict) else None,
+                "errorStatus": rq.get("errorStatus") if isinstance(rq, dict) else None,
+                "error": (rq.get("error") if isinstance(rq, dict) else None) or err,
+                "percentUsed": usage.get("percentUsed"),
+                "quotaStatus": usage.get("quotaStatus"),
+                "topupBalance": sub.get("topupBalance"),
+                "resetsAt": usage.get("resetsAt"),
+                "livePhase": ls.get("phase") if isinstance(ls, dict) else None,
+                "liveSignedIn": bool(ls.get("signedIn")) if isinstance(ls, dict) else None,
+                "liveReady": bool(ls.get("ready")) if isinstance(ls, dict) else None,
+                "fsOk": fs_ok,
+                "fsErr": fs_err,
+            }
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=conc) as pool:
+            return list(pool.map(_probe_one, targets))
+
+    # Legacy CDP fallback (only while running pre-upgrade botark-hub container)
     js = f"""(async () => {{
   const list = {json.dumps(targets)};
   const fsSet = new Set({json.dumps(sorted(check_fs_aids))});
@@ -1435,8 +1589,7 @@ def cmd_refresh_backup(args):
     # Ensure only newly populated backup ports exist in BotArk pool and re-test all backup ports
     import_urls = [f"http://proxy-hub:{p}" for p in sorted(set(missing_ports) & set(replaced_ports))]
     if import_urls:
-        js_imp = f"(async () => await window.electron.muse.importProxyPool({json.dumps(chr(10).join(import_urls))}, 'http'))()"
-        muse_rpc.eval_botark_js(js_imp, timeout=20)
+        muse_rpc.import_proxy_pool("\n".join(import_urls), default_mode="http", timeout=20)
 
     snap2 = botark_snapshot(pol["active_groups"])
     b2 = [it for it in snap2["poolItems"] if bmin <= it["port"] <= bmax]
