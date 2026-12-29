@@ -80,6 +80,20 @@ def load_w2_draft(slug: str, pid: int):
     return None
 
 
+ALREADY_ACTIVE_STATUSES = {
+    "dispatched",
+    "working",
+    "ready_for_judge",
+    "approved_wait_submit",
+    "submitted",
+    "bidding_r1",
+    "bid_r1_done",
+    "bidding_r2",
+    "bid_r2_done",
+    "done",
+}
+
+
 def save_board_locked(board_path: pathlib.Path, updates_by_slug: dict):
     board_path.parent.mkdir(parents=True, exist_ok=True)
     with open(board_path, "a+", encoding="utf-8") as f:
@@ -99,11 +113,50 @@ def save_board_locked(board_path: pathlib.Path, updates_by_slug: dict):
         os.fsync(f.fileno())
 
 
+def check_already_delivered_via_messages(aid: str, pid: int, limit: int = 12) -> bool:
+    """Query recent Muse messages via muse-ctl to verify whether this PID's delivery prompt was already sent."""
+    try:
+        res = subprocess.run(
+            ["muse-ctl", "messages", aid, "--limit", str(limit)],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        if res.returncode != 0:
+            return False
+        data = json.loads(res.stdout)
+        msgs = data.get("messages") if isinstance(data, dict) else []
+        needles = (f"order_{pid}_brief.json", f"#{pid}")
+        for m in msgs or []:
+            if not isinstance(m, dict):
+                continue
+            if m.get("role") == "user":
+                txt = str(m.get("text") or "")
+                if any(n in txt for n in needles):
+                    return True
+    except Exception:
+        return False
+    return False
+
+
+def release_claim_best_effort(pid: int, note: str = ""):
+    try:
+        subprocess.run(
+            ["clawhunt-guard", "release", f"deliver-{pid}", "--status", "released", "--note", note],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except Exception:
+        pass
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--slugs", required=True, help="Comma-separated Muse slugs to dispatch")
     ap.add_argument("--stagger-sec", type=float, default=15.0, help="Base seconds between dispatches (jittered per persona, >=12s)")
     ap.add_argument("--allow-robotic-names", action="store_true", help="Allow legacy <slug>-b4-task-<pid> repo names without failing")
+    ap.add_argument("--force-redispatch", action="store_true", help="Force re-sending even if board already shows dispatched")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -114,7 +167,6 @@ def main():
 
     by_slug = {o["slug"]: o for o in board["orders"]}
     dispatched = []
-    board_updates = {}
 
     for idx, slug in enumerate(wanted):
         order = by_slug.get(slug)
@@ -124,8 +176,27 @@ def main():
         pid = int(order["pid"])
         aid = order["accountId"]
         cat = order["category"]
+        cur_status = str(order.get("status") or "")
         repo_name = str(order.get("repo_name") or "")
         dir_name = str(order.get("dir_name") or "")
+
+        if not args.dry_run and not args.force_redispatch:
+            if cur_status in ALREADY_ACTIVE_STATUSES:
+                print(f"SKIP_ALREADY_DISPATCHED {slug:18s} #{pid} status={cur_status}", flush=True)
+                continue
+            if cur_status == "dispatching":
+                if check_already_delivered_via_messages(aid, pid):
+                    save_board_locked(BOARD_PATH, {
+                        slug: {
+                            "status": "dispatched",
+                            "dispatched_at": order.get("dispatched_at") or datetime.now(timezone.utc).isoformat(),
+                            "recovered_from_dispatching": True,
+                        }
+                    })
+                    print(f"RECOVER_DISPATCHED {slug:18s} #{pid} (verified existing prompt via messages)", flush=True)
+                    dispatched.append({"slug": slug, "pid": pid, "ok": True, "recovered": True})
+                    continue
+                print(f"RETRY_DISPATCHING {slug:18s} #{pid} (prompt not found in recent messages)", flush=True)
 
         if (ROBOTIC_NAME_RE.match(repo_name) or ROBOTIC_NAME_RE.match(dir_name)) and not args.allow_robotic_names:
             print(
@@ -208,12 +279,15 @@ def main():
             continue
 
         # 1. Acquire claim lock
-        subprocess.run(
+        claim_p = subprocess.run(
             ["clawhunt-guard", "claim", f"deliver-{pid}", "--owner", aid, "--ttl-min", "180", "--note", f"{slug} #{pid} {cat}"],
             capture_output=True, text=True, timeout=15,
         )
+        if claim_p.returncode != 0:
+            print(f"CLAIM_REJECTED {slug} #{pid}: {(claim_p.stdout or claim_p.stderr)[:220]}", flush=True)
+            continue
 
-        # 2. Write brief directly into Muse sandbox
+        # 2. Write brief directly into Muse sandbox (release claim lock immediately on failure)
         w = muse_rpc.fs_write_bytes(
             aid,
             f"work/order_{pid}_brief.json",
@@ -223,7 +297,8 @@ def main():
             timeout=25,
         )
         if not w.get("ok"):
-            print(f"BRIEF_WRITE_FAIL {slug}: {w.get('error')}", flush=True)
+            release_claim_best_effort(pid, note=f"brief_write_failed:{slug}")
+            print(f"BRIEF_WRITE_FAIL {slug}: {w.get('error')} (claim lock released)", flush=True)
             continue
 
         # 3. Record stagger pacing & send persona-varied prompt
@@ -246,32 +321,69 @@ def main():
             f"4) 按你自己的风格撰写 `~/work/payload_{pid}.json`（5000-9200 字符，严禁破折号/Unicode 列表符/加粗标签列表），然后运行：\n"
             f"   `python3 ~/scripts/muse_deliver.py --pid {pid} --repo-dir ~/work/{dir_name} --repo-name {repo_name} --payload ~/work/payload_{pid}.json --manifest-path {dprof['manifestFile']} --commit-msg \"<自然且贴合本仓库域名的提交说明>\" --mode precheck`\n"
             f"5) 若 precheck 未达到 `would_pass=true` 且 `critic_score >= 8` 且 `defects=[]`，请读取 `~/.secrets/precheck_{pid}.json` 逐项彻底修复并重推重检（注意限流 6 次/小时，改透再测）。\n"
-            f"6) **达到 >= 8 分后暂停，严禁自行执行 `--mode submit`**，向我汇报 `PRECHECK_PASS pid={pid} score=<分> sha=<SHA>` 等待评委审核放行；若连续 2 轮受阻请输出 `[STATUS:ESCALATE:{pid}|阻塞点|已试方案|产物路径]`。末行附 [STATUS:IDLE]。"
+            f"6) **达到 >= 8 分后暂停，严禁自行执行 `--mode submit`**，向我汇报 `PRECHECK_PASS pid={pid} score=<分> sha=<SHA>` 等待评委审核放行；若连续 2 轮受阻请输出 `[STATUS:ESCALATE:{pid}|阻塞点|已试方案|产物路径]`。末行附 `[STATUS:WAIT_JUDGE:pid={pid}]`（等待评委审批期间不要输出 IDLE）。"
         )
-        sp_res = subprocess.run(
-            ["muse-ctl", "send", aid, prompt, "--new-session"],
-            capture_output=True, text=True, timeout=35,
-        )
-        ok_send = (sp_res.returncode == 0)
-        board_updates[slug] = {
-            "status": "dispatched" if ok_send else "dispatch_error",
-            "dispatched_at": datetime.now(timezone.utc).isoformat(),
-            "attempts": int(order.get("attempts", 0)) + 1,
-            "deliveryProfileId": dprof["deliveryProfileId"],
-            "manifest_path": dprof["manifestFile"],
-        }
-        dispatched.append({"slug": slug, "pid": pid, "ok": ok_send})
-        print(f"DISPATCH {slug:18s} #{pid} ({cat}) layout={dprof['deliveryProfileId']} ok={ok_send}", flush=True)
-        if not ok_send:
-            print("  ERR:", (sp_res.stdout or sp_res.stderr)[:250], flush=True)
+
+        # 4. Two-phase durable board persistence: mark `dispatching` BEFORE send, then `dispatched` immediately AFTER
+        attempt_no = int(order.get("attempts", 0)) + 1
+        save_board_locked(BOARD_PATH, {
+            slug: {
+                "status": "dispatching",
+                "dispatching_at": datetime.now(timezone.utc).isoformat(),
+                "attempts": attempt_no,
+                "deliveryProfileId": dprof["deliveryProfileId"],
+                "manifest_path": dprof["manifestFile"],
+            }
+        })
+
+        ok_send = False
+        timed_out = False
+        err_msg = ""
+        try:
+            sp_res = subprocess.run(
+                ["muse-ctl", "send", aid, prompt, "--new-session"],
+                capture_output=True, text=True, timeout=35,
+            )
+            ok_send = (sp_res.returncode == 0)
+            if not ok_send:
+                err_msg = (sp_res.stdout or sp_res.stderr)[:250]
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            err_msg = "muse-ctl send timeout (kept status=dispatching for message-verified recovery)"
+
+        if ok_send:
+            save_board_locked(BOARD_PATH, {
+                slug: {
+                    "status": "dispatched",
+                    "dispatched_at": datetime.now(timezone.utc).isoformat(),
+                    "attempts": attempt_no,
+                    "deliveryProfileId": dprof["deliveryProfileId"],
+                    "manifest_path": dprof["manifestFile"],
+                }
+            })
+        elif timed_out:
+            # Leave status as `dispatching` so next run checks `muse-ctl messages` before deciding whether to resend
+            pass
+        else:
+            release_claim_best_effort(pid, note=f"send_failed:{slug}")
+            save_board_locked(BOARD_PATH, {
+                slug: {
+                    "status": "dispatch_error",
+                    "dispatch_error_at": datetime.now(timezone.utc).isoformat(),
+                    "attempts": attempt_no,
+                }
+            })
+
+        dispatched.append({"slug": slug, "pid": pid, "ok": ok_send, "timed_out": timed_out})
+        print(f"DISPATCH {slug:18s} #{pid} ({cat}) layout={dprof['deliveryProfileId']} ok={ok_send} timed_out={timed_out}", flush=True)
+        if err_msg:
+            print("  ERR:", err_msg, flush=True)
 
         if idx + 1 < len(wanted):
             j_lo = max(args.stagger_sec, float(prof.get("jitterSecMin", 15)))
             j_hi = max(j_lo + 8.0, float(prof.get("jitterSecMax", 45)))
             time.sleep(random.uniform(j_lo, j_hi))
 
-    if not args.dry_run and board_updates:
-        save_board_locked(BOARD_PATH, board_updates)
     print(f"DONE dispatched={sum(1 for x in dispatched if x['ok'])}/{len(wanted)}")
 
 

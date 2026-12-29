@@ -1,5 +1,5 @@
 import { createServer } from 'node:http'
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { constants as fsConstants, realpathSync } from 'node:fs'
 import {
   chmod,
@@ -20,6 +20,7 @@ import { dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const HUB_VERSION = '2.2'
+const CURRENT_DB_VERSION = 2
 const MCP_PROTOCOL_VERSION = '2025-06-18'
 const MAX_LOGIN_BODY_BYTES = 4 * 1024
 const MAX_APPEND_BODY_BYTES = 64 * 1024
@@ -126,6 +127,18 @@ function clampInt(raw, fallback, min, max) {
 
 function cleanStr(val, maxLen = 500) {
   return String(val ?? '').trim().slice(0, maxLen)
+}
+
+function computeEtag(content) {
+  const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content ?? ''), 'utf8')
+  const hex = createHash('sha256').update(buf).digest('hex').slice(0, 32)
+  return `"sha256-${hex}"`
+}
+
+function normalizeEtagValue(raw) {
+  const s = String(raw ?? '').trim()
+  if (!s) return ''
+  return s.replace(/^W\//i, '').replace(/^"|"$/g, '').trim()
 }
 
 function cleanTailStr(val, maxLen = 2500) {
@@ -1712,23 +1725,71 @@ export function createSharedHub(options = {}) {
       )
     }
 
+    // Strict schema version & field-type guard: refuse downgrade or corrupt types WITHOUT touching DB_PATH
+    const parsedVersion = parsed.version
+    if (parsedVersion !== undefined) {
+      if (typeof parsedVersion !== 'number' || !Number.isInteger(parsedVersion) || parsedVersion < 1) {
+        throw new Error(
+          `[shared-hub] Invalid database version "${String(parsedVersion)}" in ${DB_PATH}; refusing to start without modifying file`
+        )
+      }
+      if (parsedVersion > CURRENT_DB_VERSION) {
+        throw new Error(
+          `[shared-hub] Database schema version ${parsedVersion} in ${DB_PATH} is newer than supported version ${CURRENT_DB_VERSION}; refusing to start (downgrade blocked to prevent data loss)`
+        )
+      }
+    }
+    if (parsed.seq !== undefined && (!parsed.seq || typeof parsed.seq !== 'object' || Array.isArray(parsed.seq))) {
+      throw new Error(
+        `[shared-hub] Invalid field type for "seq" in ${DB_PATH} (expected object); refusing to start without modifying file`
+      )
+    }
+    const REQUIRED_ARRAY_FIELDS = [
+      'claims',
+      'done_claims',
+      'expired_claims',
+      'kb',
+      'help',
+      'ideas',
+      'mail',
+      'reservations',
+    ]
+    for (const field of REQUIRED_ARRAY_FIELDS) {
+      if (parsed[field] !== undefined && !Array.isArray(parsed[field])) {
+        throw new Error(
+          `[shared-hub] Invalid field type for "${field}" in ${DB_PATH} (expected array); refusing to start without modifying file`
+        )
+      }
+    }
+
+    // Back up existing DB before any schema version upgrade
+    const needsUpgrade = parsedVersion === undefined || parsedVersion < CURRENT_DB_VERSION
+    if (needsUpgrade) {
+      const preUpgradeBak = `${DB_PATH}.pre-v${CURRENT_DB_VERSION}.${Date.now()}.bak`
+      await copyFile(DB_PATH, preUpgradeBak)
+      await chmod(preUpgradeBak, 0o600).catch(() => {})
+    }
+
     const base = emptyDb()
     db = {
       ...base,
       ...parsed,
+      version: CURRENT_DB_VERSION,
       seq: { ...base.seq, ...(parsed.seq || {}) },
-      claims: Array.isArray(parsed.claims) ? parsed.claims : [],
-      done_claims: Array.isArray(parsed.done_claims) ? parsed.done_claims : [],
-      expired_claims: Array.isArray(parsed.expired_claims) ? parsed.expired_claims : [],
-      kb: Array.isArray(parsed.kb) ? parsed.kb : [],
-      help: Array.isArray(parsed.help) ? parsed.help : [],
-      ideas: Array.isArray(parsed.ideas) ? parsed.ideas : [],
-      mail: Array.isArray(parsed.mail) ? parsed.mail : [],
-      reservations: Array.isArray(parsed.reservations) ? parsed.reservations : [],
+      claims: parsed.claims ?? [],
+      done_claims: parsed.done_claims ?? [],
+      expired_claims: parsed.expired_claims ?? [],
+      kb: parsed.kb ?? [],
+      help: parsed.help ?? [],
+      ideas: parsed.ideas ?? [],
+      mail: parsed.mail ?? [],
+      reservations: parsed.reservations ?? [],
     }
     eventSeq = clampInt(db.seq.event, 0, 0, Number.MAX_SAFE_INTEGER)
-    pruneExpired(Date.now(), { emitEvents: false })
-    await persistDb()
+    const pruned = pruneExpired(Date.now(), { emitEvents: false })
+    if (needsUpgrade || pruned) {
+      await persistDb()
+    }
   }
 
   function pruneExpired(now = Date.now(), { emitEvents = true } = {}) {
@@ -3891,7 +3952,11 @@ export function createSharedHub(options = {}) {
           if (!readRes) {
             return json(res, 404, { ok: false, error: `Group board not found: ${groupBoardFile}` })
           }
-          res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Cache-Control': 'no-store' })
+          res.writeHead(200, {
+            'Content-Type': 'text/markdown; charset=utf-8',
+            'Cache-Control': 'no-store',
+            ETag: computeEtag(readRes.data),
+          })
           res.end(readRes.data)
           return
         }
@@ -3902,7 +3967,11 @@ export function createSharedHub(options = {}) {
               if (pruneExpired()) await persistDb()
               return renderBoard()
             })
-        res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Cache-Control': 'no-store' })
+        res.writeHead(200, {
+          'Content-Type': 'text/markdown; charset=utf-8',
+          'Cache-Control': 'no-store',
+          ETag: computeEtag(content),
+        })
         res.end(content)
         return
       }
@@ -4322,6 +4391,7 @@ export function createSharedHub(options = {}) {
           res.writeHead(200, {
             'Content-Type': 'application/octet-stream',
             'Cache-Control': 'no-store',
+            ETag: computeEtag(readRes.data),
           })
           res.end(readRes.data)
           return
@@ -4329,19 +4399,51 @@ export function createSharedHub(options = {}) {
         if (req.method === 'PUT' || req.method === 'POST') {
           const buf = await readBody(req)
           const actorAgent = resolveFileWriteActor(auth, req)
-          const advisoryConflicts = await withLock(async () => {
+          const rawIfMatch = String(req.headers['if-match'] ?? url.searchParams.get('if_match') ?? '').trim()
+          const writeOutcome = await withLock(async () => {
             if (pruneExpired()) await persistDb()
+            if (rawIfMatch && rawIfMatch !== '*') {
+              const cur = await readRegularFileNoFollow(relParam)
+              const curEtag = cur ? computeEtag(cur.data) : null
+              const wantNorm = normalizeEtagValue(rawIfMatch)
+              if (wantNorm === 'none') {
+                if (curEtag) {
+                  return { conflict: true, current_etag: curEtag, error: 'File already exists (If-Match: none)' }
+                }
+              } else if (!curEtag || wantNorm !== normalizeEtagValue(curEtag)) {
+                return {
+                  conflict: true,
+                  current_etag: curEtag,
+                  error: 'ETag mismatch: file was modified concurrently',
+                }
+              }
+            }
             const conflicts = findAdvisoryReservationConflictsLocked(rel, actorAgent)
             const verified = await safeResolveReal(relParam, { allowMissingLeaf: true })
             await atomicWrite(verified.abs, buf)
-            return conflicts
+            return { conflict: false, conflicts, etag: computeEtag(buf) }
           })
-          return json(res, 200, {
-            ok: true,
-            path: rel,
-            bytes: buf.length,
-            ...(advisoryConflicts.length > 0 ? { reservation_warning: advisoryConflicts } : {}),
-          })
+          if (writeOutcome.conflict) {
+            return json(res, 409, {
+              ok: false,
+              code: 'etag_mismatch',
+              error: writeOutcome.error,
+              path: rel,
+              current_etag: writeOutcome.current_etag,
+            })
+          }
+          return json(
+            res,
+            200,
+            {
+              ok: true,
+              path: rel,
+              bytes: buf.length,
+              etag: writeOutcome.etag,
+              ...(writeOutcome.conflicts.length > 0 ? { reservation_warning: writeOutcome.conflicts } : {}),
+            },
+            { ETag: writeOutcome.etag }
+          )
         }
         if (req.method === 'DELETE') {
           const actorAgent = resolveFileWriteActor(auth, req)

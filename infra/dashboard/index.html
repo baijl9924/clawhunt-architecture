@@ -564,12 +564,12 @@
         <h2>Auto-Pilot 五层推进流水线（每次 Bot 发完新消息自动触发）</h2>
         <div class="flow">
           <div class="step">
-            <span class="badge b-blue">Layer 1 · 协议状态标签</span>
-            <p class="muted">优先解析回复末尾标签：<code>[STATUS:NEED_HUMAN:原因]</code> 直接转人工；<code>[STATUS:WORKING]</code> 放行不打扰；<code>[STATUS:IDLE]</code> 立刻触发推进。</p>
+            <span class="badge b-blue">Layer 1 · 协议状态标签 &amp; 审批闸门</span>
+            <p class="muted">优先解析回复末尾标签：仅涉<strong>真钱支出</strong>的 <code>[STATUS:NEED_HUMAN:原因]</code>、外部审批闸门（<code>PRECHECK_PASS</code> / <code>[STATUS:WAIT_JUDGE]</code> / <code>[STATUS:ESCALATE]</code>）会硬停等人工；<code>[STATUS:WORKING]</code> 放行不打扰；<code>[STATUS:IDLE]</code> 触发推进（<strong>注：ClawHunt 强闸门分组默认关闭 Auto-Pilot</strong>）。</p>
           </div>
           <div class="step">
-            <span class="badge b-red">Layer 2 · 确定性资金红线 + 分组隔离</span>
-            <p class="muted"><strong>仅真钱支出/付款/绑卡/充值/质押</strong>触发硬拦截待人工；每个分组独立配置托管策略（优先级：单号覆盖 &gt; 分组策略 &gt; 全局）与独立黑板（<code>BOARD-code.md</code> / <code>BOARD-video.md</code> / <code>BOARD-fleet.md</code>），视频组默认关闭且零旧赛事提示词。</p>
+            <span class="badge b-red">Layer 2 · Money-Only 资金红线 + 分组互斥</span>
+            <p class="muted"><strong>除真钱支出/付款/绑卡/充值/质押、审批闸门与空转熔断外，其余非资金类请示/NEED_HUMAN 均自动放行或换道（不设值班人工兜底）</strong>；分组独立配置策略与黑板（<code>BOARD-code.md</code> / <code>BOARD-video.md</code> / <code>BOARD-fleet.md</code>），ClawHunt 与视频组默认 <code>off</code>。</p>
           </div>
           <div class="step">
             <span class="badge b-amber">Layer 3 · 原生运行态防误催</span>
@@ -1045,32 +1045,44 @@ http://proxy-hub:20082 -> FAST-US (美国高速直连)</pre>
       document.getElementById('connText').textContent = text;
     }
 
+    let activeBoardEtag = null;
+    let activeBoardLoaded = false;
+    let activeFileEtag = null;
+    let activeFileLoaded = false;
+
     async function loadBoard() {
       const reqId = ++boardReqSeq;
       const targetGroup = activeBoardGroup;
       const meta = BOARD_GROUP_META[targetGroup] || BOARD_GROUP_META.all;
       const endpoint = targetGroup === 'all' ? '/board' : '/board?group=' + encodeURIComponent(targetGroup);
+      const saveBtn = document.getElementById('btnSaveBoard');
+      activeBoardLoaded = false;
+      if (saveBtn) saveBtn.disabled = true;
       try {
         const res = await apiFetch(endpoint);
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const text = await res.text();
-        if (reqId !== boardReqSeq || targetGroup !== activeBoardGroup) return;
+        if (reqId !== boardReqSeq || targetGroup !== activeBoardGroup) return false;
         currentBoardText = text;
+        activeBoardEtag = res.headers.get('etag') || null;
+        activeBoardLoaded = true;
+        if (saveBtn) saveBtn.disabled = false;
         document.getElementById('boardView').textContent = currentBoardText;
         document.getElementById('boardEditor').value = currentBoardText;
         document.getElementById('boardMeta').textContent =
           meta.path + ' · 已同步 · ' + currentBoardText.length + ' 字符 · ' + new Date().toLocaleTimeString();
+        return true;
       } catch (e) {
-        if (reqId !== boardReqSeq || targetGroup !== activeBoardGroup) return;
-        currentBoardText = '';
-        document.getElementById('boardEditor').value = '';
+        if (reqId !== boardReqSeq || targetGroup !== activeBoardGroup) return false;
+        activeBoardLoaded = false;
+        if (saveBtn) saveBtn.disabled = true;
         if (isFileMode) {
           document.getElementById('boardView').textContent =
             '【本地静态预览模式】\n启动 open-cloud-botark.bat 后访问 http://127.0.0.1:18790 即可在线读写实时 ' + meta.path + '。';
         } else {
-          document.getElementById('boardView').textContent = '读取 ' + meta.path + ' 失败，请检查鉴权或稍后重试。';
-          document.getElementById('boardMeta').textContent = meta.path + ' · 读取失败';
+          document.getElementById('boardMeta').textContent = meta.path + ' · 读取失败（已禁用保存）';
         }
+        return false;
       }
     }
 
@@ -1081,23 +1093,37 @@ http://proxy-hub:20082 -> FAST-US (美国高速直连)</pre>
       }
       document.getElementById('boardView').style.display = editingBoard ? 'none' : 'block';
       document.getElementById('boardEditor').style.display = editingBoard ? 'block' : 'none';
-      document.getElementById('btnSaveBoard').style.display = editingBoard ? 'inline-block' : 'none';
+      const saveBtn = document.getElementById('btnSaveBoard');
+      saveBtn.style.display = editingBoard ? 'inline-block' : 'none';
+      saveBtn.disabled = !activeBoardLoaded;
       document.getElementById('btnEditBoard').textContent = editingBoard ? '取消编辑' : '切换编辑模式';
     }
 
     async function saveBoard() {
+      if (!activeBoardLoaded) {
+        toast('当前黑板尚未成功加载，已禁止保存');
+        return;
+      }
       const meta = BOARD_GROUP_META[activeBoardGroup] || BOARD_GROUP_META.all;
       const btn = document.getElementById('btnSaveBoard');
       const content = document.getElementById('boardEditor').value;
       btn.disabled = true;
       try {
+        const headers = { 'Content-Type': 'text/plain; charset=utf-8' };
+        if (activeBoardEtag) headers['If-Match'] = activeBoardEtag;
         const res = await apiFetch('/file?path=' + encodeURIComponent(meta.path), {
           method: 'PUT',
           body: content,
-          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+          headers
         });
+        if (res.status === 409) {
+          toast('保存冲突 (409)：' + meta.path + ' 已被他人修改，请先刷新核对后再保存');
+          return;
+        }
         if (res.ok) {
+          const data = await res.json().catch(() => ({}));
           currentBoardText = content;
+          activeBoardEtag = data.etag || res.headers.get('etag') || activeBoardEtag;
           toast(meta.path + ' 已保存至 HK2');
           toggleBoardEdit();
           await loadBoard();
@@ -1108,7 +1134,7 @@ http://proxy-hub:20082 -> FAST-US (美国高速直连)</pre>
       } catch (e) {
         toast('保存失败: ' + (e && e.message ? e.message : '网络错误'));
       } finally {
-        btn.disabled = false;
+        btn.disabled = !activeBoardLoaded;
       }
     }
 
@@ -1164,40 +1190,61 @@ http://proxy-hub:20082 -> FAST-US (美国高速直连)</pre>
 
     async function openFile(relPath, el) {
       const reqId = ++fileReqSeq;
-      activeFilePath = relPath;
-      document.querySelectorAll('.file-item').forEach((x) => {
-        const isMatch = el ? x === el : x.dataset.filePath === relPath;
-        x.classList.toggle('active', isMatch);
-        if (isMatch) x.setAttribute('aria-current', 'true');
-        else x.removeAttribute('aria-current');
-      });
-      document.getElementById('activeFileName').textContent = relPath;
-      document.getElementById('btnSaveFile').style.display = 'inline-block';
+      const saveBtn = document.getElementById('btnSaveFile');
+      const prevLoaded = activeFileLoaded;
+      activeFileLoaded = false;
+      saveBtn.disabled = true;
+      document.getElementById('activeFileName').textContent = relPath + ' (加载中…)';
       try {
         const res = await apiFetch('/file?path=' + encodeURIComponent(relPath));
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const text = await res.text();
-        if (reqId !== fileReqSeq || relPath !== activeFilePath) return;
+        if (reqId !== fileReqSeq) return;
+        activeFilePath = relPath;
+        activeFileEtag = res.headers.get('etag') || null;
+        activeFileLoaded = true;
+        document.querySelectorAll('.file-item').forEach((x) => {
+          const isMatch = el ? x === el : x.dataset.filePath === relPath;
+          x.classList.toggle('active', isMatch);
+          if (isMatch) x.setAttribute('aria-current', 'true');
+          else x.removeAttribute('aria-current');
+        });
+        document.getElementById('activeFileName').textContent = relPath;
         document.getElementById('fileEditor').value = text;
+        saveBtn.style.display = 'inline-block';
+        saveBtn.disabled = false;
       } catch (e) {
-        if (reqId !== fileReqSeq || relPath !== activeFilePath) return;
-        document.getElementById('fileEditor').value = '';
-        toast('打开文件失败: ' + relPath);
+        if (reqId !== fileReqSeq) return;
+        activeFileLoaded = Boolean(prevLoaded && activeFilePath && activeFilePath !== relPath);
+        document.getElementById('activeFileName').textContent = activeFilePath || '读取失败（已禁用保存）';
+        saveBtn.disabled = !activeFileLoaded;
+        toast('打开文件失败 (' + (e && e.message ? e.message : '网络错误') + ')：' + relPath + '，已保持原内容并禁止覆盖');
       }
     }
 
     async function saveActiveFile() {
-      if (!activeFilePath) return;
+      if (!activeFilePath || !activeFileLoaded) {
+        toast('文件尚未加载完成，已禁止保存');
+        return;
+      }
       const targetPath = activeFilePath;
       const btn = document.getElementById('btnSaveFile');
       btn.disabled = true;
       try {
+        const headers = { 'Content-Type': 'text/plain; charset=utf-8' };
+        if (activeFileEtag) headers['If-Match'] = activeFileEtag;
         const res = await apiFetch('/file?path=' + encodeURIComponent(targetPath), {
           method: 'PUT',
           body: document.getElementById('fileEditor').value,
-          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+          headers
         });
+        if (res.status === 409) {
+          toast('保存冲突 (409)：' + targetPath + ' 已被他人修改，请先重新打开核对后再保存');
+          return;
+        }
         if (res.ok) {
+          const data = await res.json().catch(() => ({}));
+          activeFileEtag = data.etag || res.headers.get('etag') || activeFileEtag;
           toast('已保存 ' + targetPath);
           await loadFiles();
           if (targetPath === (BOARD_GROUP_META[activeBoardGroup]?.path || 'BOARD.md')) await loadBoard();
@@ -1207,7 +1254,7 @@ http://proxy-hub:20082 -> FAST-US (美国高速直连)</pre>
       } catch (e) {
         toast('保存失败: ' + (e && e.message ? e.message : '网络错误'));
       } finally {
-        btn.disabled = false;
+        btn.disabled = !activeFileLoaded;
       }
     }
 
@@ -1218,11 +1265,14 @@ http://proxy-hub:20082 -> FAST-US (美国高速直连)</pre>
         const res = await apiFetch('/file?path=' + encodeURIComponent(p), {
           method: 'PUT',
           body: '# ' + p + '\n\n',
-          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+          headers: { 'Content-Type': 'text/plain; charset=utf-8', 'If-Match': 'none' }
         });
+        if (res.status === 409) {
+          toast('文件已存在 (409)：' + p + '，请直接从左侧打开编辑');
+          return;
+        }
         if (res.ok) {
           document.getElementById('newFilePath').value = '';
-          activeFilePath = p;
           toast('已创建 ' + p);
           await loadFiles();
           await openFile(p);
@@ -1304,9 +1354,19 @@ http://proxy-hub:20082 -> FAST-US (美国高速直连)</pre>
           openTokenModal();
           return;
         }
+        const authCheck = await apiFetch('/doctor');
+        if (!authCheck.ok) {
+          setConnState('warn', '鉴权失败 (HTTP ' + authCheck.status + ')');
+          return;
+        }
         await Promise.all([loadBoard(), loadFiles(), loadGroupsAndTasks(), loadClawhuntSummary()]);
         setConnState('ok', isHttpsGateway ? 'HK2 HTTPS 网关已安全连接' : 'HK2 实时已连接');
-      } catch {
+      } catch (e) {
+        if (e && e.message === 'Unauthorized') {
+          setConnState('warn', 'Token 无效或已失效，请重新配置');
+          openTokenModal();
+          return;
+        }
         setConnState('info', isFileMode ? '本地预览模式（架构/提示词可见）' : '未连接 · 点右上角配 Token');
         renderGroupsAndTasks(FALLBACK_GROUPS);
         if (isFileMode) loadBoard();

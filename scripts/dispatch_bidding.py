@@ -77,6 +77,45 @@ def allocate_candidates_locked(cand_path: pathlib.Path, slug: str, aid: str, rou
         return chosen
 
 
+def release_candidates_locked(cand_path: pathlib.Path, pids: list, slug: str, aid: str):
+    """Return allocated PIDs back to the candidate pool when sandbox write or send fails."""
+    if not pids or not cand_path.is_file():
+        return 0
+    pid_keys = {str(int(p)) for p in pids}
+    with open(cand_path, "r+", encoding="utf-8") as f:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        raw = f.read().strip()
+        cand_doc = json.loads(raw) if raw else {"candidates": [], "allocated": {}}
+        allocated = cand_doc.setdefault("allocated", {})
+        released = 0
+        for pk in pid_keys:
+            rec = allocated.get(pk)
+            if isinstance(rec, dict) and rec.get("slug") == slug and rec.get("accountId") == aid:
+                allocated.pop(pk, None)
+                released += 1
+        if released > 0:
+            f.seek(0)
+            f.truncate()
+            f.write(json.dumps(cand_doc, ensure_ascii=False, indent=2) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        return released
+
+
+def check_bidding_already_sent(aid: str, rpath: str, limit: int = 10) -> bool:
+    try:
+        res = subprocess.run(["muse-ctl", "messages", aid, "--limit", str(limit)], capture_output=True, text=True, timeout=20)
+        if res.returncode != 0:
+            return False
+        data = json.loads(res.stdout)
+        for m in (data.get("messages") if isinstance(data, dict) else []) or []:
+            if isinstance(m, dict) and m.get("role") == "user" and rpath in str(m.get("text") or ""):
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--slug", required=True)
@@ -145,11 +184,12 @@ def main():
         }, ensure_ascii=False, indent=2))
         return
 
+    allocated_pids = [t["pid"] for t in tasks_out]
     # Ensure muse_fetch_queue.py is present in the Muse's own sandbox when sandbox spec fetching is required
     if sandbox_fetch_pids:
         fetcher_src = SANDBOX_SCRIPTS_DIR / "muse_fetch_queue.py"
         if fetcher_src.is_file():
-            muse_rpc.fs_write_bytes(
+            wf = muse_rpc.fs_write_bytes(
                 aid,
                 "scripts/muse_fetch_queue.py",
                 fetcher_src.read_bytes(),
@@ -157,6 +197,10 @@ def main():
                 create_parent=True,
                 timeout=25,
             )
+            if not wf.get("ok"):
+                released = release_candidates_locked(CAND_PATH, allocated_pids, args.slug, aid)
+                print(json.dumps({"ok": False, "error": f"fetcher_upload_failed: {wf.get('error')}", "released_pids": released}))
+                sys.exit(3)
 
     packet = {
         "round": args.round_no,
@@ -186,7 +230,8 @@ def main():
     rpath = f"work/bid_targets_r{args.round_no}.json"
     w = muse_rpc.fs_write_bytes(aid, rpath, (json.dumps(packet, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), overwrite=True, create_parent=True, timeout=25)
     if not w.get("ok"):
-        print(json.dumps({"ok": False, "error": w.get("error")}))
+        released = release_candidates_locked(CAND_PATH, allocated_pids, args.slug, aid)
+        print(json.dumps({"ok": False, "error": w.get("error"), "released_pids": released}))
         sys.exit(3)
 
     pids_str = ", ".join(f"#{t['pid']}({t['cat']}, ${t['recommended_usd']})" for t in tasks_out)
@@ -203,18 +248,36 @@ def main():
         f"{fetch_step}"
         f"1) 读取 `~/{rpath}`" + (f" 与 `~/work/specs_r{args.round_no}.json`" if sandbox_fetch_pids else "") + f"，按你自己的人设风格与目录命名规范，为每道题撰写原创且防同质化的标书草稿，保存到 `~/work/bid_drafts_r{args.round_no}.json`（格式：`{{\"drafts\": [{{\"pid\": ..., \"amount\": <整数美分>, \"est\": \"52 hours\", \"message\": \"...\", \"proposal\": \"...\", \"scope\": {{...}}}}]}}`）。\n"
         f"2) 严守 Gold-V2 红线：`message` 460-640 字符，`proposal` 3850-4600 字符且 >=22 换行，`amount` 与全文 `$X` 完全一致，非 B4 严禁提变异测试，严禁破折号/Unicode 列表符/加粗标签列表/`secrets`/`credentials`/`forbidden` 等敏感词，严禁提及任何其他账号或内部 slug。\n"
-        f"3) **写完草稿后先暂停，不要直接调用 `muse_bid_runner.py` 提交**，回复 `BID_DRAFTS_READY round={args.round_no} pids={[t['pid'] for t in tasks_out]} [STATUS:IDLE]`；我先用 `clawhunt-guard check-bid` 做防同化与质量复核，通过后由你运行 `muse_bid_runner.py` 正式投标并根据 `instant_review` 打磨到 >= 0.90 分。"
+        f"3) **写完草稿后先暂停，不要直接调用 `muse_bid_runner.py` 提交**，回复 `BID_DRAFTS_READY round={args.round_no} pids={allocated_pids} [STATUS:WAIT_REVIEW:round={args.round_no}]`；我先用 `clawhunt-guard check-bid` 做防同化与质量复核，通过后由你运行 `muse_bid_runner.py` 正式投标并根据 `instant_review` 打磨到 >= 0.90 分。"
     )
     subprocess.run(["clawhunt-guard", "check-stagger", "--owner", aid, "--record"], capture_output=True, text=True)
-    sp_res = subprocess.run(["muse-ctl", "send", aid, prompt, "--new-session"], capture_output=True, text=True, timeout=35)
+    ok_send = False
+    timed_out = False
+    try:
+        sp_res = subprocess.run(["muse-ctl", "send", aid, prompt, "--new-session"], capture_output=True, text=True, timeout=35)
+        ok_send = (sp_res.returncode == 0)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        ok_send = check_bidding_already_sent(aid, rpath)
+
+    released = 0
+    if not ok_send and not timed_out:
+        released = release_candidates_locked(CAND_PATH, allocated_pids, args.slug, aid)
+    elif timed_out and not ok_send:
+        released = release_candidates_locked(CAND_PATH, allocated_pids, args.slug, aid)
+
     print(json.dumps({
-        "ok": sp_res.returncode == 0,
+        "ok": ok_send,
         "slug": args.slug,
         "round": args.round_no,
-        "pids": [t["pid"] for t in tasks_out],
+        "pids": allocated_pids,
         "sandbox_fetch_pids": sandbox_fetch_pids,
+        "timed_out": timed_out,
+        "released_pids": released,
         "host_api_calls": 0,
     }, ensure_ascii=False))
+    if not ok_send:
+        sys.exit(4)
 
 
 if __name__ == "__main__":

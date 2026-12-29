@@ -34,7 +34,7 @@ SECRET_PATTERNS = [
     ("private_key", re.compile(r"-----BEGIN (?:OPENSSH|RSA|EC|PRIVATE) KEY-----")),
     ("adopt_url", re.compile(r"https?://clawhunt\.store/[^\s\"']*adopt", re.I)),
     ("cross_identity_leak", re.compile(
-        r"\b(?:example-primary-gh|primary_agent|muse-(?:old|w2)-[a-z0-9_-]+|(?:acc|bot)_(?:jp|m13|mrcc|y[0-9])_[a-z0-9_]{6,}|(?:acc|bot)_mw[a-z0-9_]{10,})\b",
+        r"\b(?:operator_handle|internal_brand|muse-(?:old|w2)-[a-z0-9_-]+|(?:acc|bot)_(?:jp|m13|mrcc|y[0-9])_[a-z0-9_]{6,}|(?:acc|bot)_mw[a-z0-9_]{10,})\b",
         re.I,
     )),
 ]
@@ -405,7 +405,50 @@ def main():
         print(json.dumps({"ok": False, "error": "escrow_not_funded", "escrow_status": dp.get("escrow_status")}))
         sys.exit(2)
     if c_p == 200 and dp.get("status") == "submitted":
-        print(json.dumps({"ok": True, "already_submitted": True, "pid": args.pid}))
+        # Reconcile lost submit response: backfill delivery_receipt_{pid}.json marked from platform_query
+        receipt_path = secrets_dir / f"delivery_receipt_{args.pid}.json"
+        pre_path = secrets_dir / f"precheck_{args.pid}.json"
+        appr_path = secrets_dir / f"judge_approval_{args.pid}.json"
+        pre_meta = {}
+        appr_meta = {}
+        try:
+            if pre_path.is_file():
+                pre_meta = json.loads(pre_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+        try:
+            if appr_path.is_file():
+                appr_meta = json.loads(appr_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+        head_sha = pre_meta.get("commit_sha")
+        if not head_sha and (repo_dir / ".git").exists():
+            try:
+                head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
+            except Exception:
+                head_sha = None
+        receipt = {
+            "pid": args.pid,
+            "agent": agent_name,
+            "repo_url": pre_meta.get("repo_url"),
+            "commit_sha": head_sha,
+            "critic_score": (pre_meta.get("critic") or {}).get("score"),
+            "judge_score": appr_meta.get("judge_score"),
+            "submit_http": 200,
+            "submitted": True,
+            "source": "platform_query",
+            "status": "submitted",
+            "ts": dp.get("submitted_at") or datetime.now(timezone.utc).isoformat(),
+        }
+        if not args.dry_run:
+            write_secure_json(receipt_path, receipt)
+        print(json.dumps({
+            "ok": True,
+            "already_submitted": True,
+            "source": "platform_query",
+            "receipt_written": not args.dry_run,
+            "pid": args.pid,
+        }))
         sys.exit(0)
 
     # 2. Local hygiene scan
@@ -522,6 +565,7 @@ def main():
         "judge_score": appr.get("judge_score"),
         "submit_http": sub_code,
         "submitted": submitted,
+        "source": "submit_response",
         "submit_summary": sub_data,
         "post_deliveries_owed": ow.get("deliveries_owed"),
         "post_open_orders": ow.get("open_orders_of_the_account"),

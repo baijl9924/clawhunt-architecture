@@ -31,6 +31,15 @@ export function classifyGroupKindByName(groupName: string | undefined): TeamGrou
   return 'general'
 }
 
+/**
+ * Groups driven by an external gated orchestrator (e.g. ClawHunt Host Judge pipeline)
+ * default to Auto-Pilot OFF instead of inheriting global `full`, preventing the
+ * aggressive autonomous commander from overriding external precheck/review pauses.
+ */
+export function isExternalOrchestratedGroupName(groupName: string | undefined): boolean {
+  return /\bclawhunt\b/i.test((groupName || '').trim())
+}
+
 /** Default per-group markdown board file inside `/srv/muse-shared`. */
 export function defaultBoardPathForGroupName(groupName: string | undefined): string {
   switch (classifyGroupKindByName(groupName)) {

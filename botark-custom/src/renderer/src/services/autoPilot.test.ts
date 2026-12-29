@@ -14,10 +14,12 @@ import {
   evaluateBotAfterDebounce,
   handleSharedHubEvent,
   hasActiveSubagentsPayload,
+  isExternalGatePause,
   isQuestionOrApprovalPause,
   isRepeatedStuckLoop,
   parseStatusTag,
   resetAutoPilotRuntime,
+  resolveEffectiveAutoPilotModeForBot,
   startAutoPilotLoop,
   sweepIdleAutoPilot,
   useAutoPilotState
@@ -45,6 +47,17 @@ describe('autoPilot 5-layer deterministic signals', () => {
     expect(parseStatusTag('规则提到 [STATUS:NEED_HUMAN] 但现在正常跑着\n[STATUS:WORKING]')).toEqual({
       kind: 'working'
     })
+    expect(
+      parseStatusTag('卡在重型 Docker 构建超 2 轮\n[STATUS:ESCALATE:ch18952|Docker构建超时|已试两版脚本|/tmp/patch.diff]')
+    ).toEqual({
+      kind: 'escalate',
+      reason: 'ch18952|Docker构建超时|已试两版脚本|/tmp/patch.diff'
+    })
+    expect(
+      detectHumanRedline({
+        text: '需要反重力接管\n[STATUS:ESCALATE:ch18952|缺干净构建机]'
+      })
+    ).toBe('[ESCALATE] ch18952|缺干净构建机')
   })
 
   it('intercepts ONLY money-spending / payment / card-binding redlines and passes everything else through', () => {
@@ -204,7 +217,7 @@ describe('autoPilot 5-layer deterministic signals', () => {
 
     expect(
       detectHumanRedline({
-        text: '按你原来给的路径查 team-mail.env 不存在且返回结果未通过安全检查。\n[STATUS:NEED_HUMAN:example-team凭据位置未确认且返回结果未通过安全检查]'
+        text: '按你原来给的路径查 demo-user-mail.env 不存在且返回结果未通过安全检查。\n[STATUS:NEED_HUMAN:demo-user凭据位置未确认且返回结果未通过安全检查]'
       })
     ).toBeNull()
 
@@ -637,7 +650,7 @@ describe('autoPilot runtime controller + native Muse awareness + optional LLM fa
       bots: [
         {
           id: 'bot_v_new',
-          name: 'Muse · worker-video-1',
+          name: 'Muse · demo1234',
           emoji: '🎬',
           description: '',
           platformId: 'meta-muse',
@@ -651,7 +664,7 @@ describe('autoPilot runtime controller + native Muse awareness + optional LLM fa
         },
         {
           id: 'bot_c_1',
-          name: 'worker-code-1',
+          name: 'demo-worker-5',
           emoji: '💻',
           description: '',
           platformId: 'meta-muse',
@@ -703,7 +716,7 @@ describe('autoPilot runtime controller + native Muse awareness + optional LLM fa
     expect(sentText).toContain('片头分镜 v2')
     expect(sentText).not.toContain('make.fun')
 
-    // Video LLM system prompt MUST NOT contain competition-hunting instructions (make.fun / Apart / Delphi / team-mail.env)
+    // Video LLM system prompt MUST NOT contain competition-hunting instructions (make.fun / Apart / Delphi / demo-user-mail.env)
     usePrefsStore.setState({ autoPilotLlmEnabled: true })
     const fakeVideoFetch = vi.fn().mockResolvedValue({
       ok: true,
@@ -723,7 +736,7 @@ describe('autoPilot runtime controller + native Muse awareness + optional LLM fa
     const sentBody = JSON.parse(String((fakeVideoFetch.mock.calls[0]?.[1] as { body?: string })?.body ?? '{}'))
     const sysPrompt = String(sentBody.messages?.[0]?.content ?? '')
     expect(sysPrompt).toContain('BOARD-video.md')
-    expect(sysPrompt).not.toMatch(/make\.fun|Apart|Delphi|example-team-mail\.env|example-target-repo/i)
+    expect(sysPrompt).not.toMatch(/make\.fun|Apart|Delphi|demo-user-mail\.env|demo-code-repo/i)
 
     // Unresolved needsHuman redline MUST block evaluateBotAfterDebounce on follow-up non-monetary messages
     sendSpy.mockClear()
@@ -974,7 +987,7 @@ describe('autoPilot runtime controller + native Muse awareness + optional LLM fa
       bots: [
         {
           id: 'bot_c1',
-          name: 'worker-code-1',
+          name: 'demo-worker-5',
           emoji: '💻',
           description: '',
           platformId: 'meta-muse',
@@ -1030,7 +1043,7 @@ describe('autoPilot runtime controller + native Muse awareness + optional LLM fa
         }
       ],
       accounts: {
-        acc_c1: { id: 'acc_c1', platformId: 'meta-muse', handle: '@museold5', displayName: 'worker-code-1', status: 'online' },
+        acc_c1: { id: 'acc_c1', platformId: 'meta-muse', handle: '@museold5', displayName: 'demo-worker-5', status: 'online' },
         acc_busy: { id: 'acc_busy', platformId: 'meta-muse', handle: '@busy', displayName: 'muse-busy', status: 'online' },
         acc_c3: { id: 'acc_c3', platformId: 'meta-muse', handle: '@c3', displayName: 'muse-needs-human', status: 'online' },
         acc_v1: { id: 'acc_v1', platformId: 'meta-muse', handle: '@v1', displayName: 'video-worker-1', status: 'online' }
@@ -1070,7 +1083,7 @@ describe('autoPilot runtime controller + native Muse awareness + optional LLM fa
 
     // Repeat event within 90s cooldown MUST be blocked
     const wokenCooldown = await handleSharedHubEvent(
-      { type: 'mail_sent', to: 'worker-code-1', task_id: 'mail-1' },
+      { type: 'mail_sent', to: 'demo-worker-5', task_id: 'mail-1' },
       t0 + 30_000
     )
     expect(wokenCooldown).toEqual([])
@@ -1621,5 +1634,73 @@ describe('autoPilot runtime controller + native Muse awareness + optional LLM fa
     const recordedAt = useAutoPilotState.getState().lastActionByBot['bot_5']?.at ?? 0
     expect(recordedAt).toBeGreaterThanOrEqual(judgeResolveTime)
     expect(recordedAt - startTs).toBeGreaterThanOrEqual(25)
+  })
+
+  it('stands down on external judge/review gates (PRECHECK_PASS / WAIT_JUDGE / BID_DRAFTS_READY) and defaults ClawHunt groups to Auto-Pilot OFF', async () => {
+    const sendSpy = vi.fn(async () => ({ accepted: true }))
+    useBotStore.setState({
+      sendMessage: sendSpy as never,
+      groups: [
+        { id: 'grp_ch_w3', name: 'ClawHunt-Wave3' },
+        { id: 'grp_code', name: '代码组' }
+      ],
+      bots: [
+        { id: 'bot_ch3', name: 'Muse · ch3', platformId: 'meta-muse', groupId: 'grp_ch_w3', activeAccountId: 'acc_ch3', accountIds: ['acc_ch3'], unread: 0 } as never,
+        { id: 'bot_code_gate', name: 'Muse · gate', platformId: 'meta-muse', groupId: 'grp_code', activeAccountId: 'acc_gate', accountIds: ['acc_gate'], unread: 0 } as never
+      ],
+      accounts: {
+        acc_ch3: { id: 'acc_ch3', platformId: 'meta-muse', status: 'online' } as never,
+        acc_gate: { id: 'acc_gate', platformId: 'meta-muse', status: 'online' } as never
+      }
+    })
+    usePrefsStore.setState({
+      autoPilotMode: 'full',
+      autoPilotGroupModes: {},
+      autoPilotBotOverrides: {},
+      autoPilotLlmEnabled: false
+    })
+
+    // 1. Newly created ClawHunt-Wave3 group MUST default to 'off' without inheriting global 'full'
+    expect(resolveEffectiveAutoPilotModeForBot({ id: 'bot_ch3', groupId: 'grp_ch_w3' })).toBe('off')
+    useBotStore.setState((s) => ({
+      messages: {
+        ...s.messages,
+        bot_ch3: [msg({ id: 'm_ch3', botId: 'bot_ch3', accountId: 'acc_ch3', role: 'bot', text: '要不要继续提交？[STATUS:IDLE]' })]
+      }
+    }))
+    await evaluateBotAfterDebounce('bot_ch3', 9_000_000)
+    expect(sendSpy).not.toHaveBeenCalled()
+
+    // 2. Even on a group where Auto-Pilot IS enabled ('full'), PRECHECK_PASS / WAIT_JUDGE / BID_DRAFTS_READY MUST NEVER trigger "授权放行，直接执行"
+    expect(parseStatusTag('PRECHECK_PASS pid=42 score=9 sha=abc123 [STATUS:WAIT_JUDGE:pid=42]')).toEqual({
+      kind: 'wait_judge',
+      reason: 'pid=42'
+    })
+    expect(isExternalGatePause('PRECHECK_PASS pid=42 score=9 sha=abc123 [STATUS:IDLE]')).toBe(true)
+    expect(isExternalGatePause('BID_DRAFTS_READY round=1 pids=[1,2] [STATUS:WAIT_REVIEW:round=1]')).toBe(true)
+    expect(isQuestionOrApprovalPause({ text: 'PRECHECK_PASS pid=42 score=9 sha=abc123 等待评委审核 [STATUS:IDLE]' })).toBe(false)
+
+    useBotStore.setState((s) => ({
+      messages: {
+        ...s.messages,
+        bot_code_gate: [
+          msg({
+            id: 'm_gate_1',
+            botId: 'bot_code_gate',
+            accountId: 'acc_gate',
+            role: 'bot',
+            text: 'PRECHECK_PASS pid=42 score=9 sha=abc12345 等待评委审核放行 [STATUS:WAIT_JUDGE:pid=42]',
+            createdAt: 9_000_000
+          })
+        ]
+      }
+    }))
+    await evaluateBotAfterDebounce('bot_code_gate', 9_010_000)
+    expect(sendSpy).not.toHaveBeenCalled()
+    expect(useAutoPilotState.getState().needsHuman['bot_code_gate']).toBeUndefined()
+
+    // Idle sweep past threshold must ALSO stand down while waiting at external gate
+    await sweepIdleAutoPilot(9_000_000 + 60 * 60_000)
+    expect(sendSpy).not.toHaveBeenCalled()
   })
 })

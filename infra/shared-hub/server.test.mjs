@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
@@ -834,5 +834,111 @@ describe('shared-hub v2.2 HTTP, Security, SSE, MCP, and CLI integration', () => 
     const aliasRes = await reqJson(baseUrl, '/clawhunt/summary', { token: MASTER_TOKEN })
     assert.equal(aliasRes.status, 200)
     assert.equal(aliasRes.data.last_notify_at, notifyRes.data.last_notify_at)
+  })
+
+  it('enforces optimistic concurrency on /file and /board via ETag and If-Match (409 on stale write)', async () => {
+    const createRes = await reqJson(baseUrl, '/file?path=notes/etag-test.md', {
+      method: 'PUT',
+      token: MASTER_TOKEN,
+      headers: { 'If-Match': 'none' },
+      body: 'v1 content\n',
+    })
+    assert.equal(createRes.status, 200)
+    assert.ok(createRes.data.etag)
+
+    const dupCreate = await reqJson(baseUrl, '/file?path=notes/etag-test.md', {
+      method: 'PUT',
+      token: MASTER_TOKEN,
+      headers: { 'If-Match': 'none' },
+      body: 'overwrite attempt\n',
+    })
+    assert.equal(dupCreate.status, 409)
+
+    const r1 = await fetch(`${baseUrl}/file?path=notes/etag-test.md`, {
+      headers: { Authorization: `Bearer ${MASTER_TOKEN}` },
+    })
+    assert.equal(r1.status, 200)
+    const etag1 = r1.headers.get('etag')
+    assert.ok(etag1 && etag1.startsWith('"sha256-'))
+
+    const saveA = await reqJson(baseUrl, '/file?path=notes/etag-test.md', {
+      method: 'PUT',
+      token: MASTER_TOKEN,
+      headers: { 'If-Match': etag1 },
+      body: 'v2 from editor A\n',
+    })
+    assert.equal(saveA.status, 200)
+    const etag2 = saveA.data.etag
+    assert.notEqual(etag2, etag1)
+
+    const saveB = await reqJson(baseUrl, '/file?path=notes/etag-test.md', {
+      method: 'PUT',
+      token: MASTER_TOKEN,
+      headers: { 'If-Match': etag1 },
+      body: 'stale write from editor B\n',
+    })
+    assert.equal(saveB.status, 409)
+    assert.equal(saveB.data.code, 'etag_mismatch')
+    assert.equal(saveB.data.current_etag, etag2)
+
+    const verifyAfterConflict = await fetch(`${baseUrl}/file?path=notes/etag-test.md`, {
+      headers: { Authorization: `Bearer ${MASTER_TOKEN}` },
+    })
+    assert.equal(await verifyAfterConflict.text(), 'v2 from editor A\n')
+
+    const boardRes = await fetch(`${baseUrl}/board`, {
+      headers: { Authorization: `Bearer ${MASTER_TOKEN}` },
+    })
+    assert.equal(boardRes.status, 200)
+    assert.ok(boardRes.headers.get('etag')?.startsWith('"sha256-'))
+  })
+
+  it('refuses newer DB version or wrong field types without changing a single byte, and backs up on version upgrade', async () => {
+    const dirFuture = await mkdtemp(join(tmpdir(), 'shared-hub-ver-future-'))
+    try {
+      await mkdir(join(dirFuture, '.state'), { recursive: true })
+      const futureRaw = JSON.stringify({ version: 99, seq: { event: 5 }, claims: [], future_table: [1, 2, 3] }, null, 2) + '\n'
+      const dbPath = join(dirFuture, '.state', 'db.json')
+      await writeFile(dbPath, futureRaw, { mode: 0o600 })
+      const h = createSharedHub({ root: dirFuture, host: '127.0.0.1', port: 0, token: MASTER_TOKEN })
+      await assert.rejects(() => h.start(), /newer than supported version/i)
+      assert.equal(await readFile(dbPath, 'utf8'), futureRaw)
+    } finally {
+      await rm(dirFuture, { recursive: true, force: true })
+    }
+
+    const dirBadType = await mkdtemp(join(tmpdir(), 'shared-hub-ver-badtype-'))
+    try {
+      await mkdir(join(dirBadType, '.state'), { recursive: true })
+      const badRaw = JSON.stringify({ version: 2, seq: { event: 1 }, claims: { not: 'an-array' } }, null, 2) + '\n'
+      const dbPath = join(dirBadType, '.state', 'db.json')
+      await writeFile(dbPath, badRaw, { mode: 0o600 })
+      const h = createSharedHub({ root: dirBadType, host: '127.0.0.1', port: 0, token: MASTER_TOKEN })
+      await assert.rejects(() => h.start(), /Invalid field type for "claims"/i)
+      assert.equal(await readFile(dbPath, 'utf8'), badRaw)
+    } finally {
+      await rm(dirBadType, { recursive: true, force: true })
+    }
+
+    const dirUpgrade = await mkdtemp(join(tmpdir(), 'shared-hub-ver-upgrade-'))
+    try {
+      await mkdir(join(dirUpgrade, '.state'), { recursive: true })
+      const v1Raw = JSON.stringify({ version: 1, seq: { kb: 1 }, claims: [], kb: [{ id: 'kb-1', title: 'legacy' }] }) + '\n'
+      const dbPath = join(dirUpgrade, '.state', 'db.json')
+      await writeFile(dbPath, v1Raw, { mode: 0o600 })
+      const h = createSharedHub({ root: dirUpgrade, host: '127.0.0.1', port: 0, token: MASTER_TOKEN })
+      await h.start()
+      try {
+        const files = await readdir(join(dirUpgrade, '.state'))
+        assert.ok(files.some((f) => f.startsWith('db.json.pre-v2.') && f.endsWith('.bak')), `Missing pre-upgrade backup: ${files}`)
+        const upgraded = JSON.parse(await readFile(dbPath, 'utf8'))
+        assert.equal(upgraded.version, 2)
+        assert.equal(upgraded.kb.length, 1)
+      } finally {
+        await h.close()
+      }
+    } finally {
+      await rm(dirUpgrade, { recursive: true, force: true })
+    }
   })
 })

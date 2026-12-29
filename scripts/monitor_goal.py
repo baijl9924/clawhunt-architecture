@@ -82,12 +82,13 @@ def main():
         pid = o["pid"]
         slug = o["slug"]
 
-        # Check delivery_receipt first
+        # Check delivery_receipt first — strictly require explicit `submitted is True`
+        # (never treat `post_deliveries_owed == 0` alone as submitted, which could misclassify HTTP 500 failures).
         r_rec = muse_rpc.fs_read_bytes(aid, f".secrets/delivery_receipt_{pid}.json", timeout=10)
         if r_rec.get("ok"):
             try:
                 rec = json.loads(r_rec["raw_bytes"].decode("utf-8", "replace"))
-                if rec.get("submitted") or rec.get("post_deliveries_owed") == 0:
+                if rec.get("submitted") is True:
                     if o.get("status") not in ("submitted", "bidding_r1", "bid_r1_done", "bidding_r2", "bid_r2_done"):
                         patch = {
                             "status": "submitted",
@@ -95,6 +96,7 @@ def main():
                             "repo_url": rec.get("repo_url"),
                             "commit_sha": rec.get("commit_sha"),
                             "precheck_score": rec.get("critic_score"),
+                            "receipt_source": rec.get("source") or "submit_response",
                         }
                         o.update(patch)
                         updates_by_pid[pid] = patch
