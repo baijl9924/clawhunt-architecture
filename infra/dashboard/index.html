@@ -1,0 +1,1218 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BotArk Cloud · 多智能体无人值守控制台</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #121a30;
+      --panel-2: #182341;
+      --line: #26345c;
+      --ink: #e8eefc;
+      --muted: #93a4cc;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --blue: #60a5fa;
+      --purple: #a78bfa;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: radial-gradient(circle at top right, #172554 0%, var(--bg) 52%);
+      color: var(--ink);
+      min-height: 100vh;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      backdrop-filter: blur(12px);
+      background: rgba(11, 16, 32, 0.85);
+      border-bottom: 1px solid var(--line);
+      padding: 14px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 36px; height: 36px; border-radius: 10px;
+      background: linear-gradient(135deg, #10b981, #3b82f6);
+      display: grid; place-items: center; font-weight: 800; color: #06101f; font-size: 16px;
+    }
+    .brand h1 { margin: 0; font-size: 16px; letter-spacing: 0.2px; }
+    .brand p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+    .status-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      border: 1px solid var(--line); background: var(--panel);
+    }
+    .pill.ok { border-color: rgba(52,211,153,.4); color: var(--green); background: rgba(16,185,129,.1); }
+    .pill.warn { border-color: rgba(251,191,36,.4); color: var(--amber); background: rgba(245,158,11,.1); }
+    .pill.info { border-color: rgba(96,165,250,.4); color: var(--blue); background: rgba(59,130,246,.1); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+    button {
+      cursor: pointer; border: 1px solid var(--line); background: var(--panel-2);
+      color: var(--ink); padding: 7px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
+      transition: all .15s;
+    }
+    button:hover { border-color: var(--blue); background: #1e2d54; }
+    button.primary { background: #2563eb; border-color: #3b82f6; color: #fff; }
+    button.primary:hover { background: #1d4ed8; }
+    button.green { background: #059669; border-color: #10b981; color: #fff; }
+    button.green:hover { background: #047857; }
+    nav.tabs {
+      max-width: 1260px; margin: 18px auto 0; padding: 0 24px 4px;
+      display: flex; gap: 8px; flex-wrap: nowrap; overflow-x: auto;
+      scroll-snap-type: inline proximity; scrollbar-width: thin;
+    }
+    nav.tabs button[role="tab"] {
+      flex: none; scroll-snap-align: start; position: relative;
+      border-radius: 10px; padding: 9px 15px; background: var(--panel); color: var(--muted);
+    }
+    nav.tabs button[role="tab"][aria-selected="true"] {
+      background: linear-gradient(135deg, rgba(59,130,246,.22), rgba(16,185,129,.18));
+      border-color: var(--blue); color: var(--ink);
+    }
+    nav.tabs button[role="tab"][aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 10px 0;
+      border-block-end: 3px solid var(--blue);
+      border-radius: 2px;
+    }
+    main { max-width: 1260px; margin: 16px auto 48px; padding: 0 24px; }
+    .tab-pane { padding: 0; margin: 0; border: 0; }
+    .table-wrapper {
+      overflow: auto; max-inline-size: 100%; max-block-size: min(520px, 75vh);
+      container-type: inline-size; border-radius: 10px;
+    }
+    .table-wrapper:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+    .table-wrapper table { border-collapse: separate; border-spacing: 0; margin-top: 4px; }
+    .table-wrapper caption {
+      text-align: left; font-size: 12px; color: var(--muted); padding: 4px 2px 8px;
+    }
+    .table-wrapper thead { position: sticky; inset-block-start: 0; z-index: 2; background: var(--panel); }
+    .table-wrapper tbody th { font-weight: 600; color: var(--ink); background: var(--panel); }
+    @container (width < 600px) {
+      .table-wrapper table, .table-wrapper thead, .table-wrapper tbody,
+      .table-wrapper tr, .table-wrapper th, .table-wrapper td { display: block; }
+      .table-wrapper thead { display: none; }
+      .table-wrapper tbody tr {
+        margin-block-end: 12px; border: 1px solid var(--line); border-radius: 10px;
+        padding: 8px 10px; background: var(--panel-2);
+      }
+      .table-wrapper tbody th {
+        position: sticky; inset-block-start: 0; z-index: 1; background: var(--panel-2);
+        border-bottom: 1px solid var(--line); padding: 6px 4px;
+      }
+      .table-wrapper tbody td { border-bottom: 0; padding: 5px 4px; }
+      .table-wrapper tbody td::before {
+        content: attr(data-label) "："; color: var(--muted); font-weight: 600;
+      }
+    }
+    .filter-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .filter-btn { background: var(--panel); color: var(--muted); border-radius: 999px; padding: 6px 14px; }
+    .filter-btn[aria-pressed="true"] {
+      background: rgba(59,130,246,.2); border-color: var(--blue); color: var(--ink);
+      border-bottom: 2px solid var(--blue);
+    }
+    .group-panel-hidden { display: none !important; }
+    .grid { display: grid; gap: 16px; }
+    .grid-4 { grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+    .grid-3 { grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); }
+    .grid-2 { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
+    .card {
+      background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+      padding: 18px; box-shadow: 0 10px 30px rgba(0,0,0,.22);
+    }
+    .card h2 { margin: 0 0 8px; font-size: 15px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .card h3 { margin: 14px 0 8px; font-size: 13.5px; color: var(--blue); }
+    .muted { color: var(--muted); font-size: 12.5px; line-height: 1.6; }
+    .metric { font-size: 26px; font-weight: 800; margin: 4px 0; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    pre {
+      margin: 8px 0 0; padding: 12px 14px; border-radius: 10px;
+      background: #080d1a; border: 1px solid #1e2948; color: #dbeafe;
+      font-size: 12px; line-height: 1.55; overflow-x: auto; white-space: pre-wrap; word-break: break-word;
+    }
+    textarea, input[type="text"], input[type="password"] {
+      width: 100%; border-radius: 10px; border: 1px solid var(--line);
+      background: #080d1a; color: var(--ink); padding: 10px 12px; font-size: 13px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      outline: none;
+    }
+    textarea:focus-visible, input:focus-visible, button:focus-visible, a:focus-visible {
+      outline: 2px solid var(--blue); outline-offset: 2px;
+    }
+    .flow {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 10px;
+    }
+    .step {
+      border-radius: 12px; padding: 14px; border: 1px solid var(--line); background: var(--panel-2);
+      position: relative;
+    }
+    .step .badge {
+      display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px;
+      border-radius: 999px; margin-bottom: 6px;
+    }
+    .b-red { background: rgba(248,113,113,.16); color: var(--red); border: 1px solid rgba(248,113,113,.35); }
+    .b-amber { background: rgba(251,191,36,.16); color: var(--amber); border: 1px solid rgba(251,191,36,.35); }
+    .b-green { background: rgba(52,211,153,.16); color: var(--green); border: 1px solid rgba(52,211,153,.35); }
+    .b-blue { background: rgba(96,165,250,.16); color: var(--blue); border: 1px solid rgba(96,165,250,.35); }
+    .b-purple { background: rgba(167,139,250,.16); color: var(--purple); border: 1px solid rgba(167,139,250,.35); }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid rgba(38,52,92,.7); }
+    th { color: var(--muted); font-weight: 600; }
+    .file-list { max-height: 460px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+    .file-item {
+      width: 100%; text-align: left; font-weight: 400; color: var(--ink);
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      padding: 8px 10px; border-radius: 8px; border: 1px solid transparent; background: #0d1427;
+      cursor: pointer; font-size: 12.5px;
+    }
+    .file-item:hover, .file-item.active { border-color: var(--blue); background: #162344; }
+    .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+    .md-view {
+      background: #0a1021; border: 1px solid #1f2b4d; border-radius: 10px;
+      padding: 16px; line-height: 1.7; font-size: 13.5px; white-space: pre-wrap;
+    }
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(5, 9, 20, .82); backdrop-filter: blur(6px);
+      display: none; align-items: center; justify-content: center; z-index: 50; padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: 100%; max-width: 440px; background: var(--panel); border: 1px solid var(--line);
+      border-radius: 16px; padding: 22px; box-shadow: 0 24px 60px rgba(0,0,0,.5);
+    }
+    .toast {
+      position: fixed; right: 20px; bottom: 20px; z-index: 60;
+      padding: 10px 14px; border-radius: 10px; background: #0f172a; border: 1px solid var(--green);
+      color: var(--green); font-size: 13px; font-weight: 600; display: none;
+    }
+    .toast.show { display: block; }
+    a { color: var(--blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="logo">BA</div>
+      <div>
+        <h1>BotArk Cloud · HK2 无人值守控制面板</h1>
+        <p>4 容器隔离架构 · 5 层 Auto-Pilot + 进攻型开源大模型拍板 · 双通道美国原生家宽</p>
+      </div>
+    </div>
+    <div class="status-bar">
+      <span id="connPill" class="pill warn"><span class="dot"></span><span id="connText">检测连接中…</span></span>
+      <button onclick="openTokenModal()">配置访问 Token</button>
+      <button class="primary" onclick="refreshAll()">刷新实时数据</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="控制台功能分页">
+    <button type="button" role="tab" id="tabbtn-overview" data-tab="overview" aria-controls="tab-overview" aria-selected="true" tabindex="0">架构与实时概览</button>
+    <button type="button" role="tab" id="tabbtn-tasks" data-tab="tasks" aria-controls="tab-tasks" aria-selected="false" tabindex="-1">分组与任务面板</button>
+    <button type="button" role="tab" id="tabbtn-board" data-tab="board" aria-controls="tab-board" aria-selected="false" tabindex="-1">分组协同黑板 (BOARD)</button>
+    <button type="button" role="tab" id="tabbtn-files" data-tab="files" aria-controls="tab-files" aria-selected="false" tabindex="-1">共享目录文件浏览器</button>
+    <button type="button" role="tab" id="tabbtn-autopilot" data-tab="autopilot" aria-controls="tab-autopilot" aria-selected="false" tabindex="-1">Auto-Pilot 与开源模型拍板透视</button>
+    <button type="button" role="tab" id="tabbtn-proxies" data-tab="proxies" aria-controls="tab-proxies" aria-selected="false" tabindex="-1">代理池与 Muse 接入</button>
+  </nav>
+
+  <main>
+    <!-- TAB 1: OVERVIEW -->
+    <section id="tab-overview" class="tab-pane" role="tabpanel" aria-labelledby="tabbtn-overview">
+      <div class="grid grid-4">
+        <div class="card">
+          <div class="muted">云端 BotArk 军团分组</div>
+          <div class="metric" style="color:var(--green);font-size:20px" id="metricGroupSummary">代码 6 · 视频 77 · 军团 5</div>
+          <div class="muted">88 只在线 Muse 已按能力拆分为「代码组 (6)」、「视频组 (77)」与「Muse 军团 (5)」（78 路美国代理，高速静态 ISP 最多 2:1 共享、无闲置占位）。</div>
+          <div style="margin-top:10px;display:flex;gap:12px;flex-wrap:wrap">
+            <a href="/botark/" target="_blank">打开 BotArk GUI ↗</a>
+            <a href="#tasks" onclick="event.preventDefault();switchTab('tasks')">进入分组与任务面板 →</a>
+          </div>
+        </div>
+        <div class="card">
+          <div class="muted">开源模型拍板官（GOAT 套餐）</div>
+          <div class="metric" style="color:var(--blue);font-size:18px;margin-top:10px">deepseek-v4.1-flash-fast</div>
+          <div class="muted">主进程直调（零 CORS / 密钥与执行机隔离），实测 ~1.5s，只下“敢做敢上”指令，绝不退缩。</div>
+        </div>
+        <div class="card">
+          <div class="muted">双通道出口 + 79 路家宽/ISP 池</div>
+          <div class="metric" style="color:var(--purple)">79 路池</div>
+          <div class="muted">高速 `:20080`（SG/US）· 家宽 `:20081`（美国家宽容灾）· BotArk 独享池 `:20001–20079`（6 路美国家宽 + 73 路静态 ISP）。</div>
+        </div>
+        <div class="card">
+          <div class="muted">共享目录 & 静默备份</div>
+          <div class="metric" style="color:var(--amber)" id="metricFiles">-- 文件</div>
+          <div class="muted">普通用户自由读写删；宿主机 root 每小时静默打包备份至容器外目录，防误删兜底。</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <h2>HK2 四容器安全隔离架构</h2>
+        <div class="flow">
+          <div class="step">
+            <span class="badge b-blue">botark-hub</span>
+            <div><strong>云端 BotArk 主控</strong></div>
+            <p class="muted">Debian 12 + Electron + <code>gnome-keyring</code> 持久化密钥环；仅通过 SSH 隧道暴露 noVNC <code>:6080</code>；独享 <code>BOTARK_AUTOPILOT_LLM_KEY</code>。</p>
+          </div>
+          <div class="step">
+            <span class="badge b-purple">proxy-hub (mihomo)</span>
+            <div><strong>双通道 + 79 路家宽/ISP 中枢</strong></div>
+            <p class="muted">仅监听 Docker 内网 <code>botark-net</code>（零公网端口）；提供高速 <code>:20080</code>、美国家宽 <code>:20081</code> 与 79 路自动容灾家宽/ISP 池（<code>:20001–20079</code>）。</p>
+          </div>
+          <div class="step">
+            <span class="badge b-green">agent-runner</span>
+            <div><strong>隔离云端执行机</strong></div>
+            <p class="muted">非 root 用户 <code>agent</code>（无 sudo、禁用 IPv6）；SSH <code>:2222</code>、常驻 Chromium CDP <code>:9222</code>（走美国家宽）+ noVNC <code>:6081</code> 人工接管。</p>
+          </div>
+          <div class="step">
+            <span class="badge b-amber">shared-hub (:18790)</span>
+            <div><strong>自由 Markdown 共享协作中心</strong></div>
+            <p class="muted">Bearer 鉴权 HTTP API + Web 控制台；挂载至 <code>/home/agent/shared</code> 与 <code>/home/botark/shared</code>；宿主机 <code>cron.hourly</code> 静默快照。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <h2>常用入口速览</h2>
+        <table>
+          <thead><tr><th>服务</th><th>隧道 / 访问地址</th><th>用途</th><th>安全边界</th></tr></thead>
+          <tbody>
+            <tr><td>云端 BotArk GUI</td><td class="mono"><a href="/botark/" target="_blank">/botark/</a></td><td>登录账号、一键合并 Muse 记忆、查看托管状态</td><td>本地 HTTP 隧道免密 / 公网 8443 登录一次记 30 天 + 自动填 VNC 密码</td></tr>
+            <tr><td>Agent 执行机 Chrome</td><td class="mono"><a href="/chrome/" target="_blank">/chrome/</a></td><td>人工接管验证码、登录态与付款页</td><td>本地 HTTP 隧道免密 / 公网 8443 登录一次记 30 天 + 自动填 VNC 密码</td></tr>
+            <tr><td>本 Web 控制面板（免输 Token）</td><td class="mono"><a href="/" target="_blank">/</a></td><td>实时读写 <code>BOARD.md</code>、浏览共享文件与架构透视</td><td>经反向代理自动注入鉴权，无需再手动输入 Token</td></tr>
+            <tr><td>Muse 执行机 SSH</td><td class="mono">agent@203.0.113.10:2222</td><td>供各只 Muse 通过 <code>runner fast / res</code> 调用</td><td>独立可撤销 Ed25519 私钥、无 root、看不到 LLM Key</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 2: GROUPED TASK PANEL -->
+    <section id="tab-tasks" class="tab-pane" role="tabpanel" aria-labelledby="tabbtn-tasks" hidden="until-found">
+      <div class="card" style="margin-bottom:16px">
+        <h2>
+          <span>军团分组与任务面板（与 BotArk 侧栏同步）</span>
+          <span class="muted mono" id="tasksMeta">等待加载…</span>
+        </h2>
+        <div class="toolbar" style="justify-content:space-between;margin-bottom:0">
+          <div class="filter-bar" role="group" aria-label="按分组筛选任务与成员">
+            <button type="button" class="filter-btn" data-group-filter="all" aria-pressed="true" onclick="setTaskGroupFilter('all')">全部成员 (88)</button>
+            <button type="button" class="filter-btn" data-group-filter="code" aria-pressed="false" onclick="setTaskGroupFilter('code')">仅看代码组 (6)</button>
+            <button type="button" class="filter-btn" data-group-filter="video" aria-pressed="false" onclick="setTaskGroupFilter('video')">仅看视频组 (77)</button>
+            <button type="button" class="filter-btn" data-group-filter="fleet" aria-pressed="false" onclick="setTaskGroupFilter('fleet')">仅看 Muse 军团 (5)</button>
+          </div>
+          <button type="button" onclick="loadGroupsAndTasks()">刷新任务数据</button>
+        </div>
+      </div>
+
+      <div class="grid grid-3" style="margin-bottom:16px">
+        <div class="card" data-group-block="code">
+          <h2><span>代码组 · 存活 GitHub 主力</span><span class="badge b-green">6 人</span></h2>
+          <p class="muted" style="margin:0 0 10px">专责 <code>example-target-repo</code> 错峰直交 Issue/PR、所有需公开 GitHub 仓的代码赛题，以及复核代交 <code>work/example-pr-queue/</code> 接力补丁。</p>
+          <div class="status-bar">
+            <span class="pill ok">任务锁：<strong id="cntCodeClaims">0</strong></span>
+            <span class="pill warn">开放工单：<strong id="cntCodeHelp">0</strong></span>
+            <span class="pill info">点子：<strong id="cntCodeIdeas">0</strong></span>
+            <button type="button" onclick="openGroupBoard('code')">独立黑板 BOARD-code.md →</button>
+          </div>
+        </div>
+        <div class="card" data-group-block="video">
+          <h2><span>视频组 · 完整新版视频模型</span><span class="badge b-blue">77 人</span></h2>
+          <p class="muted" style="margin:0 0 10px">实测具备完整新版 Agentic Video Worker（<code>video_id/task/files/answer_to</code>，支持音视频全模态参考与多轮修订），含 3 只 40 亿高额度主力。</p>
+          <div class="status-bar">
+            <span class="pill ok">任务锁：<strong id="cntVideoClaims">0</strong></span>
+            <span class="pill warn">开放工单：<strong id="cntVideoHelp">0</strong></span>
+            <span class="pill info">点子：<strong id="cntVideoIdeas">0</strong></span>
+            <button type="button" onclick="openGroupBoard('video')">独立黑板 BOARD-video.md →</button>
+          </div>
+        </div>
+        <div class="card" data-group-block="fleet">
+          <h2><span>Muse 军团 · 雷达 / 追踪 / 审码 / 归因</span><span class="badge b-purple">5 人</span></h2>
+          <p class="muted" style="margin:0 0 10px">无可用 GitHub（严禁新注册 GitHub）；精简白饭号后保留 5 只活跃核心成员，负责每日雷达、追踪器、武当审码与 Apart 待开奖跟进。</p>
+          <div class="status-bar">
+            <span class="pill ok">任务锁：<strong id="cntFleetClaims">0</strong></span>
+            <span class="pill warn">开放工单：<strong id="cntFleetHelp">0</strong></span>
+            <span class="pill info">点子：<strong id="cntFleetIdeas">0</strong></span>
+            <button type="button" onclick="openGroupBoard('fleet')">独立黑板 BOARD-fleet.md →</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px" data-group-block="code">
+        <h2 id="codeRosterHeading"><span>代码组常驻排班与任务矩阵（6 人）</span><span class="badge b-green">GitHub HTTP 200</span></h2>
+        <div tabindex="0" role="region" aria-labelledby="codeRosterHeading" class="table-wrapper">
+          <table>
+            <caption>每 6 小时错峰巡检 <code>example-org/example-target-repo</code> 与代码类赛题</caption>
+            <thead>
+              <tr>
+                <th scope="col">Muse 代号</th>
+                <th scope="col">存活 GitHub</th>
+                <th scope="col">错峰窗口（UTC）</th>
+                <th scope="col">主责范围</th>
+                <th scope="col">Account ID</th>
+              </tr>
+            </thead>
+            <tbody id="codeGroupRosterBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px" data-group-block="video">
+        <h2 id="videoRosterHeading"><span>视频组完整新版视频模型成员（77 人）</span><span class="badge b-blue">Agentic Video Worker</span></h2>
+        <div tabindex="0" role="region" aria-labelledby="videoRosterHeading" class="table-wrapper">
+          <table>
+            <caption>全部实测具备完整新版 <code>media.generate_video</code>（支持图/视/音全模态参考与项目级修订）</caption>
+            <thead>
+              <tr>
+                <th scope="col">Muse 代号</th>
+                <th scope="col">视频模型版本</th>
+                <th scope="col">额外额度</th>
+                <th scope="col">定位说明</th>
+                <th scope="col">Account ID</th>
+              </tr>
+            </thead>
+            <tbody id="videoGroupRosterBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px" data-group-block="fleet">
+        <h2 id="fleetRosterHeading"><span>Muse 军团核心成员与分工（5 人）</span><span class="badge b-purple">雷达 / 追踪 / 审码 / 归因</span></h2>
+        <div tabindex="0" role="region" aria-labelledby="fleetRosterHeading" class="table-wrapper">
+          <table>
+            <caption>5 只 Muse 军团活跃核心成员（每日赛事雷达、561 场追踪器、武当深审与 Apart $10k 待开奖）</caption>
+            <thead>
+              <tr>
+                <th scope="col">Muse 代号</th>
+                <th scope="col">分组分工</th>
+                <th scope="col">GitHub 状态</th>
+                <th scope="col">Account ID</th>
+              </tr>
+            </thead>
+            <tbody id="fleetGroupRosterBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="grid grid-2">
+        <div class="card">
+          <h2 id="liveClaimsHeading"><span>实时任务锁（/claims）</span><span class="muted mono" id="liveClaimsCount">0</span></h2>
+          <div tabindex="0" role="region" aria-labelledby="liveClaimsHeading" class="table-wrapper">
+            <table>
+              <caption>自动按成员所属分组标记并支持上方一键筛选</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Task ID</th>
+                  <th scope="col">分组</th>
+                  <th scope="col">成员</th>
+                  <th scope="col">任务 / 角度</th>
+                  <th scope="col">过期时间</th>
+                </tr>
+              </thead>
+              <tbody id="liveClaimsBody">
+                <tr><td colspan="5" class="muted">加载中…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <h2 id="liveHelpHeading"><span>开放求助工单（/help）与近期完成</span><span class="muted mono" id="liveHelpCount">0</span></h2>
+          <div tabindex="0" role="region" aria-labelledby="liveHelpHeading" class="table-wrapper">
+            <table>
+              <caption>代码组、视频组与 Muse 军团工单自动分流标识</caption>
+              <thead>
+                <tr>
+                  <th scope="col">工单</th>
+                  <th scope="col">分组</th>
+                  <th scope="col">发起人</th>
+                  <th scope="col">标题 / 状态</th>
+                </tr>
+              </thead>
+              <tbody id="liveHelpBody">
+                <tr><td colspan="4" class="muted">加载中…</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <h3>近期完成任务（done）与已结工单</h3>
+          <div id="liveDoneList" class="muted">暂无记录</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <h2 id="liveIdeasHeading"><span>共享点子配额（/ideas）</span><span class="muted mono" id="liveIdeasCount">0</span></h2>
+        <div tabindex="0" role="region" aria-labelledby="liveIdeasHeading" class="table-wrapper">
+          <table>
+            <caption>按发起人所属分组自动隔离展示（支持上方分组筛选）</caption>
+            <thead>
+              <tr>
+                <th scope="col">ID</th>
+                <th scope="col">分组</th>
+                <th scope="col">发起人</th>
+                <th scope="col">标题 / 剩余坑位</th>
+              </tr>
+            </thead>
+            <tbody id="liveIdeasBody">
+              <tr><td colspan="4" class="muted">加载中…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: LIVE BOARD.MD & GROUP BOARDS -->
+    <section id="tab-board" class="tab-pane" role="tabpanel" aria-labelledby="tabbtn-board" hidden="until-found">
+      <div class="card">
+        <h2>
+          <span id="boardTitle">团队共享协作看板（BOARD.md）</span>
+          <span class="muted mono" id="boardMeta">实时读取中…</span>
+        </h2>
+        <div class="toolbar" style="justify-content:space-between">
+          <div class="filter-bar" role="group" aria-label="切换全局或分组独立黑板">
+            <button type="button" class="filter-btn board-switch-btn" data-board-group="all" aria-pressed="true" onclick="selectBoardGroup('all')">总看板 BOARD.md</button>
+            <button type="button" class="filter-btn board-switch-btn" data-board-group="code" aria-pressed="false" onclick="selectBoardGroup('code')">代码组 BOARD-code.md</button>
+            <button type="button" class="filter-btn board-switch-btn" data-board-group="video" aria-pressed="false" onclick="selectBoardGroup('video')">视频组 BOARD-video.md</button>
+            <button type="button" class="filter-btn board-switch-btn" data-board-group="fleet" aria-pressed="false" onclick="selectBoardGroup('fleet')">Muse 军团 BOARD-fleet.md</button>
+          </div>
+        </div>
+        <div class="toolbar">
+          <input id="quickAppend" type="text" aria-label="快速追加到当前黑板的内容" placeholder="快速追加一行到当前黑板，例如：- [动态] 人类 | 新任务说明" style="flex:1;min-width:260px" />
+          <button type="button" id="btnAppendBoard" class="green" onclick="appendBoardLine()">追加一行</button>
+          <button type="button" onclick="toggleBoardEdit()" id="btnEditBoard">切换编辑模式</button>
+          <button type="button" class="primary" id="btnSaveBoard" style="display:none" onclick="saveBoard()">保存当前黑板</button>
+          <button type="button" onclick="loadBoard()">刷新</button>
+        </div>
+        <div id="boardView" class="md-view">加载中…</div>
+        <textarea id="boardEditor" aria-label="编辑当前黑板 Markdown 原文" rows="22" style="display:none"></textarea>
+      </div>
+    </section>
+
+    <!-- TAB 4: FILES BROWSER -->
+    <section id="tab-files" class="tab-pane" role="tabpanel" aria-labelledby="tabbtn-files" hidden="until-found">
+      <div class="grid grid-2">
+        <div class="card">
+          <h2><span>共享目录文件树（/srv/muse-shared）</span><button onclick="loadFiles()">刷新</button></h2>
+          <div class="toolbar">
+            <input id="newFilePath" type="text" aria-label="新建共享文件相对路径" placeholder="新建路径，如 kb/new-lesson.md" style="flex:1" />
+            <button type="button" class="green" onclick="createNewFile()">新建</button>
+          </div>
+          <div id="fileList" class="file-list"></div>
+        </div>
+        <div class="card">
+          <h2>
+            <span class="mono" id="activeFileName">请选择左侧文件</span>
+            <button type="button" class="primary" id="btnSaveFile" style="display:none" onclick="saveActiveFile()">保存修改</button>
+          </h2>
+          <textarea id="fileEditor" aria-label="共享文件编辑器" rows="22" placeholder="点击左侧任意 Markdown / 脚本文件查看或直接在线编辑…"></textarea>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: AUTOPILOT & LLM INSPECTOR -->
+    <section id="tab-autopilot" class="tab-pane" role="tabpanel" aria-labelledby="tabbtn-autopilot" hidden="until-found">
+      <div class="card">
+        <h2>Auto-Pilot 五层推进流水线（每次 Bot 发完新消息自动触发）</h2>
+        <div class="flow">
+          <div class="step">
+            <span class="badge b-blue">Layer 1 · 协议状态标签</span>
+            <p class="muted">优先解析回复末尾标签：<code>[STATUS:NEED_HUMAN:原因]</code> 直接转人工；<code>[STATUS:WORKING]</code> 放行不打扰；<code>[STATUS:IDLE]</code> 立刻触发推进。</p>
+          </div>
+          <div class="step">
+            <span class="badge b-red">Layer 2 · 确定性资金红线 + 分组隔离</span>
+            <p class="muted"><strong>仅真钱支出/付款/绑卡/充值/质押</strong>触发硬拦截待人工；每个分组独立配置托管策略（优先级：单号覆盖 &gt; 分组策略 &gt; 全局）与独立黑板（<code>BOARD-code.md</code> / <code>BOARD-video.md</code> / <code>BOARD-fleet.md</code>），视频组默认关闭且零旧赛事提示词。</p>
+          </div>
+          <div class="step">
+            <span class="badge b-amber">Layer 3 · 原生运行态防误催</span>
+            <p class="muted">静音超时（默认 30m）轻推前，调用 Muse 原生 <code>subagents.status</code> 与 <code>tasks.list</code>：正在跑子代理或 24h 内有排期定时任务时绝不误催。</p>
+          </div>
+          <div class="step">
+            <span class="badge b-amber">Layer 4 · 无工具空转看门狗</span>
+            <p class="muted">连续 2 轮只口头回复未调用任何 <code>tools</code> 且无产出 → 发 <code>[自动纠偏]</code>；第 3 轮仍空转或复读 → 自动熔断标黄待人工。</p>
+          </div>
+          <div class="step">
+            <span class="badge b-green">Layer 5 · 开源模型进攻型拍板</span>
+            <p class="muted">通过全部硬红线且命中停顿请示/选项卡/工具报错时，主进程调 <code>deepseek/deepseek-v4.1-flash-fast</code>（~1.5s），<strong>禁止输出 NEED_HUMAN</strong>，直接下针对性“冲！”命令。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid grid-2" style="margin-top:16px">
+        <div class="card">
+          <h2>给开源大模型的完整 System Prompt（源码原文）</h2>
+          <pre>你是自主 AI 军团的进攻型拍板官（验证码/密码/付款/KYC/封号等硬安全红线已由前置代码拦截，发给你的全部是安全可冲的决策）。
+铁律：敢做、敢上、快速试错、绝不犹豫观望！禁止选择“再调研/先等等/问用户”。
+只输出严格 JSON：{"action":"PROCEED"|"WAIT","choice":"&lt;选中的最果断方案&gt;","directive":"&lt;一句话针对性开干命令，35字以内，例如：别犹豫，直接刷新kit重签提交，冲！&gt;"}。
+仅当 Bot 明确表示后台任务已在运行或已设好定时闹钟等开赛时才输出 WAIT；其余所有请示、选方向、要不要报名、要不要重试、要不要提交，一律输出 PROCEED 并给出立刻动手的 directive！</pre>
+          <h3>发给开源大模型的 User Prompt 格式</h3>
+          <pre>Bot 消息：
+&lt;该 Bot 最新一轮连续回复气泡拼接，最多 1500 字&gt;
+
+（若存在未选中按钮）可选按钮：选项1 | 选项2</pre>
+        </div>
+
+        <div class="card">
+          <h2>关键机制说明（实话实说，精确到代码行）</h2>
+          <ul class="muted" style="padding-left:18px;margin:6px 0">
+            <li><strong>是否实时监听所有对话？</strong><br>本地代码层 <code>useBotStore.subscribe</code> <strong>实时全量监听当前全部在线 Bot 的每一条新消息</strong>（零 Token 成本）；但发给开源 LLM 时，目前只发送<strong>触发请示/停顿的那只 Bot 最新一轮连续气泡（≤1500 字）</strong>，不会把全量历史聊天记录每次都灌给 LLM。</li>
+            <li><strong>什么时候触发催促 / 拍板？</strong><br>
+              1) <strong>即时拍板（调开源 LLM）</strong>：Bot 发完消息停住 4.5 秒后，过完硬红线且命中问句 / 选项卡 / 工具报错 / <code>[STATUS:IDLE]</code>，由 <code>deepseek-v4.1-flash-fast</code> 生成针对性 1 句话指令发出。<br>
+              2) <strong>静音超时轻推（30m）与无工具空转纠偏</strong>：目前直接发确定性本地强指令模板（零延迟、零成本），不重复调 LLM。</li>
+            <li><strong>防失控护栏</strong>：单 Bot 90 秒最小冷却 + 每小时最多 4 次上限 + 复读/空转熔断 + 人类手动发消息立刻自动解除 <code>待人工</code> 红标。</li>
+          </ul>
+          <h3>HK2 实测输出样例（deepseek-v4.1-flash-fast）</h3>
+          <pre>[422 重签请示] 1.8s → 别犹豫，立刻刷新 kit 重签再提交，冲！
+[赛前方案请示] 1.8s → 别犹豫，先写代理方案和SAFETY大纲，福利同步筛，冲！
+[旧闻重复换赛道] 1.5s → 别挖旧闻了，马上切 make.fun 抢今日悬赏，冲！</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: PROXIES & MUSE SETUP -->
+    <section id="tab-proxies" class="tab-pane" role="tabpanel" aria-labelledby="tabbtn-proxies" hidden="until-found">
+      <div class="grid grid-2">
+        <div class="card">
+          <h2><span>BotArk 79 路内部美国原生家宽 / 静态 ISP 池</span><button type="button" class="green" onclick="copyText('proxyPoolText')">一键复制前 15 路</button></h2>
+          <p class="muted">已扩展至 <code>:20001–20079</code>（6 路美国家宽 + 73 路静态 ISP，详见 <code>proxy-hub/port-map-20261219.txt</code>），仅 Docker 内网可达：</p>
+          <pre id="proxyPoolText">http://proxy-hub:20001
+http://proxy-hub:20002
+http://proxy-hub:20003
+http://proxy-hub:20004
+http://proxy-hub:20005
+http://proxy-hub:20006
+http://proxy-hub:20007
+http://proxy-hub:20008
+http://proxy-hub:20009
+http://proxy-hub:20010
+http://proxy-hub:20011
+http://proxy-hub:20012
+http://proxy-hub:20013
+http://proxy-hub:20014
+http://proxy-hub:20015</pre>
+          <h3>执行机双通道说明</h3>
+          <pre id="proxyMapBox">http://proxy-hub:20080 -> FAST (SG/US 高速自动选优，CLI 默认)
+http://proxy-hub:20081 -> RESIDENTIAL-US (美国 AT&amp;T / Comcast 原生家宽，Chrome 与 with-res 默认)
+http://proxy-hub:20082 -> FAST-US (美国高速直连)</pre>
+        </div>
+        <div class="card">
+          <h2><span>Muse 分组锚点合并记忆模板（SOUL.md）</span><button type="button" class="primary" onclick="copyText('soulTemplate')">复制模板</button></h2>
+          <p class="muted">在云端 BotArk「设置 → 通用与安全」中选择目标分组（如仅视频组 / 仅代码组 / 仅军团），加载本组模板并一键安全锚点合并：</p>
+          <pre id="soulTemplate">&lt;!-- BOTARK-TEAM-RULES:START --&gt;
+## 分组协同与独立黑板规范（按所属分组替换为 code / video / fleet）
+- 代码组：读 `hub board --group code`（`BOARD-code.md`），写 `hub append --group code "..."`，任务锁加 `--group code`；严禁新注册 GitHub。
+- 视频组：只看 `hub board --group video`（`BOARD-video.md`），素材放 `work/video/`，任务锁加 `--group video`；严禁跨组扫旧赛事或领其他组工单。
+- Muse 军团：读 `hub board --group fleet`（`BOARD-fleet.md`），写 `hub append --group fleet "..."`，严禁新注册 GitHub。
+- 自动推进状态协议（每次回复末尾附状态标签）：
+  - `[STATUS:WORKING]`：后台执行中或已设好定时任务，无需催促
+  - `[STATUS:IDLE]`：当前任务已告一段落或等待派新活
+  - `[STATUS:NEED_HUMAN:简短原因]`：涉及真实付款/绑卡/充值/质押，或遇到无法自行解决的硬阻塞
+&lt;!-- BOTARK-TEAM-RULES:END --&gt;</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- TOKEN MODAL -->
+  <div id="tokenModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="tokenModalTitle">
+    <div class="modal">
+      <h2 id="tokenModalTitle" style="margin:0 0 8px;font-size:16px">连接 HK2 实时数据（输入 SHARED_TOKEN）</h2>
+      <p class="muted" style="margin:0 0 12px">Token 仅保存在你当前浏览器的 <code>localStorage</code> 中，用于鉴权读写协同看板与共享目录（可在本地 <code>hk2-access-creds.json</code> 中查看）。</p>
+      <input id="tokenInput" type="password" aria-label="SHARED_TOKEN 访问令牌" placeholder="粘贴 shared_token…" onkeydown="if(event.key==='Enter')saveToken()" />
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+        <button type="button" onclick="closeTokenModal()">取消 / 离线预览</button>
+        <button type="button" class="primary" onclick="saveToken()">连接并加载</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    const TOKEN_KEY = 'botark_cloud_shared_token';
+    const isFileMode = location.protocol === 'file:';
+    const isHttpsGateway = location.protocol === 'https:' || location.port === '8888';
+    const API_BASE = isFileMode ? 'http://127.0.0.1:18790' : '';
+    let currentBoardText = '';
+    let activeBoardGroup = 'all';
+    let editingBoard = false;
+    let activeFilePath = '';
+    let activeTaskGroupFilter = 'all';
+    let lastGroupsPayload = null;
+    let boardReqSeq = 0;
+    let fileReqSeq = 0;
+    let toastTimer = null;
+    let lastModalTrigger = null;
+
+    const BOARD_GROUP_META = {
+      all: { path: 'BOARD.md', title: '团队共享协作看板（总看板 BOARD.md）' },
+      code: { path: 'BOARD-code.md', title: '代码组独立黑板（BOARD-code.md）' },
+      video: { path: 'BOARD-video.md', title: '视频组独立黑板（BOARD-video.md）' },
+      fleet: { path: 'BOARD-fleet.md', title: 'Muse 军团独立黑板（BOARD-fleet.md）' }
+    };
+
+    const FALLBACK_GROUPS = {
+      groups: [
+        {
+          id: 'code',
+          name: 'Code Group (Demo)',
+          members: [
+            { slug: 'worker-code-1', github: 'example-gh-worker1', schedule: '01:15 / 07:15 / 13:15 / 19:15 UTC', scope: 'Core backend & verification suites', accountId: 'acc_code_demo01' },
+            { slug: 'worker-code-2', github: 'example-gh-worker2', schedule: '02:15 / 08:15 / 14:15 / 20:15 UTC', scope: 'Frontend, tests & build pipelines', accountId: 'acc_code_demo02' }
+          ],
+          counts: { members: 2, claims: 0, help: 0, ideas: 0 }
+        },
+        {
+          id: 'video',
+          name: 'Media Group (Demo)',
+          members: [
+            { slug: 'worker-video-1', videoModel: 'Agentic Video Worker', extraQuota: 'Example', role: 'Multimodal media pipeline', accountId: 'acc_video_demo01' },
+            { slug: 'worker-video-2', videoModel: 'Agentic Video Worker', extraQuota: 'Example', role: 'Multimodal media pipeline', accountId: 'acc_video_demo02' }
+          ],
+          counts: { members: 2, claims: 0, help: 0, ideas: 0 }
+        },
+        {
+          id: 'fleet',
+          name: 'Fleet Group (Demo)',
+          members: [
+            { slug: 'worker-fleet-1', role: 'Task Radar', githubStatus: 'none', accountId: 'acc_fleet_demo01' },
+            { slug: 'worker-fleet-2', role: 'Code Review Relay', githubStatus: 'none', accountId: 'acc_fleet_demo02' }
+          ],
+          counts: { members: 2, claims: 0, help: 0, ideas: 0 }
+        }
+      ],
+      claims: [],
+      help: [],
+      help_resolved: [],
+      ideas: [],
+      done: []
+    };
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function fmtTs(ts) {
+      if (!ts) return '-';
+      try {
+        return new Date(ts).toISOString().replace('T', ' ').slice(0, 16) + 'Z';
+      } catch {
+        return '-';
+      }
+    }
+
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+    }
+
+    function getToken() {
+      return (localStorage.getItem(TOKEN_KEY) || '').trim();
+    }
+
+    function openTokenModal() {
+      lastModalTrigger = document.activeElement;
+      const inp = document.getElementById('tokenInput');
+      inp.value = getToken();
+      document.getElementById('tokenModal').classList.add('open');
+      inp.focus();
+    }
+    function closeTokenModal() {
+      document.getElementById('tokenModal').classList.remove('open');
+      if (lastModalTrigger && typeof lastModalTrigger.focus === 'function') {
+        lastModalTrigger.focus();
+      }
+    }
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && document.getElementById('tokenModal').classList.contains('open')) {
+        closeTokenModal();
+      }
+    });
+    function saveToken() {
+      const val = document.getElementById('tokenInput').value.trim();
+      if (val) localStorage.setItem(TOKEN_KEY, val);
+      else localStorage.removeItem(TOKEN_KEY);
+      closeTokenModal();
+      refreshAll();
+    }
+
+    const tabList = document.querySelector('nav.tabs[role="tablist"]');
+    const tabButtons = [...document.querySelectorAll('nav.tabs button[role="tab"]')];
+    const tabPanels = [...document.querySelectorAll('section[role="tabpanel"]')];
+
+    function switchTab(id, opts = {}) {
+      const targetTab = tabButtons.find((b) => b.dataset.tab === id);
+      if (!targetTab) return;
+      for (const tab of tabButtons) {
+        const selected = tab === targetTab;
+        tab.setAttribute('aria-selected', String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+      }
+      for (const panel of tabPanels) {
+        const isTarget = panel.id === 'tab-' + id;
+        if (isTarget) panel.removeAttribute('hidden');
+        else panel.setAttribute('hidden', 'until-found');
+      }
+      targetTab.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' });
+      if (opts.focus) targetTab.focus();
+    }
+
+    tabButtons.forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+    if (tabList) {
+      tabList.addEventListener('keydown', (e) => {
+        const idx = tabButtons.indexOf(document.activeElement);
+        if (idx < 0) return;
+        let next = -1;
+        if (e.key === 'ArrowRight') next = (idx + 1) % tabButtons.length;
+        else if (e.key === 'ArrowLeft') next = (idx - 1 + tabButtons.length) % tabButtons.length;
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = tabButtons.length - 1;
+        if (next >= 0) {
+          e.preventDefault();
+          switchTab(tabButtons[next].dataset.tab, { focus: true });
+        }
+      });
+    }
+    tabPanels.forEach((panel) => {
+      panel.addEventListener('beforematch', () => {
+        const id = panel.id.replace(/^tab-/, '');
+        switchTab(id);
+      });
+    });
+
+    function setTaskGroupFilter(group) {
+      activeTaskGroupFilter = group;
+      document.querySelectorAll('[data-group-filter]').forEach((btn) => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.groupFilter === group));
+      });
+      renderGroupsAndTasks(lastGroupsPayload || FALLBACK_GROUPS);
+    }
+
+    function selectBoardGroup(group) {
+      if (!BOARD_GROUP_META[group]) return;
+      if (editingBoard) toggleBoardEdit();
+      activeBoardGroup = group;
+      document.querySelectorAll('.board-switch-btn').forEach((btn) => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.boardGroup === group));
+      });
+      const meta = BOARD_GROUP_META[group];
+      document.getElementById('boardTitle').textContent = meta.title;
+      document.getElementById('btnSaveBoard').textContent = '保存 ' + meta.path;
+      document.getElementById('quickAppend').placeholder = '快速追加一行到 ' + meta.path + '…';
+      loadBoard();
+    }
+
+    function openGroupBoard(group) {
+      switchTab('board');
+      selectBoardGroup(group);
+    }
+
+    function renderGroupBadge(group, label) {
+      const cls = group === 'code' ? 'b-green' : group === 'video' ? 'b-blue' : 'b-purple';
+      const fallbackLabel = group === 'code' ? '代码组' : group === 'video' ? '视频组' : 'Muse 军团';
+      return `<span class="badge ${cls}">${escapeHtml(label || fallbackLabel)}</span>`;
+    }
+
+    function renderGroupsAndTasks(data) {
+      const payload = data || FALLBACK_GROUPS;
+      const codeGroup = (payload.groups || []).find((g) => g.id === 'code') || FALLBACK_GROUPS.groups[0];
+      const videoGroup = (payload.groups || []).find((g) => g.id === 'video') || FALLBACK_GROUPS.groups[1];
+      const fleetGroup = (payload.groups || []).find((g) => g.id === 'fleet') || FALLBACK_GROUPS.groups[2];
+
+      const totalMembers = codeGroup.members.length + videoGroup.members.length + fleetGroup.members.length;
+      document.getElementById('metricGroupSummary').textContent =
+        `代码 ${codeGroup.members.length} · 视频 ${videoGroup.members.length} · 军团 ${fleetGroup.members.length}`;
+      const btnAll = document.querySelector('[data-group-filter="all"]');
+      const btnCode = document.querySelector('[data-group-filter="code"]');
+      const btnVideo = document.querySelector('[data-group-filter="video"]');
+      const btnFleet = document.querySelector('[data-group-filter="fleet"]');
+      if (btnAll) btnAll.textContent = `全部成员 (${totalMembers})`;
+      if (btnCode) btnCode.textContent = `仅看代码组 (${codeGroup.members.length})`;
+      if (btnVideo) btnVideo.textContent = `仅看视频组 (${videoGroup.members.length})`;
+      if (btnFleet) btnFleet.textContent = `仅看 Muse 军团 (${fleetGroup.members.length})`;
+      document.getElementById('cntCodeClaims').textContent = codeGroup.counts?.claims ?? 0;
+      document.getElementById('cntCodeHelp').textContent = codeGroup.counts?.help ?? 0;
+      document.getElementById('cntCodeIdeas').textContent = codeGroup.counts?.ideas ?? 0;
+      document.getElementById('cntVideoClaims').textContent = videoGroup.counts?.claims ?? 0;
+      document.getElementById('cntVideoHelp').textContent = videoGroup.counts?.help ?? 0;
+      document.getElementById('cntVideoIdeas').textContent = videoGroup.counts?.ideas ?? 0;
+      document.getElementById('cntFleetClaims').textContent = fleetGroup.counts?.claims ?? 0;
+      document.getElementById('cntFleetHelp').textContent = fleetGroup.counts?.help ?? 0;
+      document.getElementById('cntFleetIdeas').textContent = fleetGroup.counts?.ideas ?? 0;
+
+      document.querySelectorAll('[data-group-block]').forEach((el) => {
+        const blockGroup = el.getAttribute('data-group-block');
+        const show = activeTaskGroupFilter === 'all' || activeTaskGroupFilter === blockGroup;
+        el.classList.toggle('group-panel-hidden', !show);
+      });
+
+      const codeBody = document.getElementById('codeGroupRosterBody');
+      codeBody.innerHTML = codeGroup.members.map((m) => `
+        <tr>
+          <th scope="row" class="mono">${escapeHtml(m.slug)}</th>
+          <td data-label="存活 GitHub" class="mono"><a href="https://github.com/${encodeURIComponent(m.github)}" target="_blank" rel="noopener">${escapeHtml(m.github)}</a></td>
+          <td data-label="错峰窗口" class="mono">${escapeHtml(m.schedule || '-')}</td>
+          <td data-label="主责范围">${escapeHtml(m.scope || '-')}</td>
+          <td data-label="Account ID" class="mono muted">${escapeHtml(m.accountId || '-')}</td>
+        </tr>
+      `).join('');
+
+      const videoBody = document.getElementById('videoGroupRosterBody');
+      videoBody.innerHTML = videoGroup.members.map((m) => `
+        <tr>
+          <th scope="row" class="mono">${escapeHtml(m.slug)}</th>
+          <td data-label="视频模型版本">${escapeHtml(m.videoModel || '完整新版')}</td>
+          <td data-label="额外额度">${escapeHtml(m.extraQuota || '-')}</td>
+          <td data-label="定位说明">${escapeHtml(m.role || '-')}</td>
+          <td data-label="Account ID" class="mono muted">${escapeHtml(m.accountId || '-')}</td>
+        </tr>
+      `).join('');
+
+      const fleetBody = document.getElementById('fleetGroupRosterBody');
+      fleetBody.innerHTML = fleetGroup.members.map((m) => `
+        <tr>
+          <th scope="row" class="mono">${escapeHtml(m.slug)}</th>
+          <td data-label="分组分工">${escapeHtml(m.role || '-')}</td>
+          <td data-label="GitHub 状态">${escapeHtml(m.githubStatus || '无')}</td>
+          <td data-label="Account ID" class="mono muted">${escapeHtml(m.accountId || '-')}</td>
+        </tr>
+      `).join('');
+
+      const matchGroup = (item) =>
+        activeTaskGroupFilter === 'all' || item.group === activeTaskGroupFilter;
+
+      const claims = (payload.claims || []).filter(matchGroup);
+      document.getElementById('liveClaimsCount').textContent = `${claims.length} 项`;
+      const claimsBody = document.getElementById('liveClaimsBody');
+      claimsBody.innerHTML = claims.length
+        ? claims.map((c) => `
+            <tr>
+              <th scope="row" class="mono">${escapeHtml(c.task_id)}</th>
+              <td data-label="分组">${renderGroupBadge(c.group, c.group_label)}</td>
+              <td data-label="成员" class="mono">${escapeHtml(c.agent)}</td>
+              <td data-label="任务 / 角度">${escapeHtml([c.title, c.angle].filter(Boolean).join(' · ') || '-')}</td>
+              <td data-label="过期时间" class="mono muted">${escapeHtml(fmtTs(c.expires_at))}</td>
+            </tr>
+          `).join('')
+        : `<tr><td colspan="5" class="muted">当前分组下暂无活跃任务锁（/claims 为空）</td></tr>`;
+
+      const help = (payload.help || []).filter(matchGroup);
+      document.getElementById('liveHelpCount').textContent = `${help.length} 单`;
+      const helpBody = document.getElementById('liveHelpBody');
+      helpBody.innerHTML = help.length
+        ? help.map((h) => `
+            <tr>
+              <th scope="row" class="mono">${escapeHtml(h.id)}</th>
+              <td data-label="分组">${renderGroupBadge(h.group, h.group_label)}</td>
+              <td data-label="发起人" class="mono">${escapeHtml(h.agent)}</td>
+              <td data-label="标题 / 状态">${escapeHtml(h.title)} <span class="muted">(${escapeHtml(h.status || 'open')})</span></td>
+            </tr>
+          `).join('')
+        : `<tr><td colspan="4" class="muted">当前分组下暂无开放求助工单（/help 为空）</td></tr>`;
+
+      const done = (payload.done || []).filter(matchGroup);
+      const helpResolved = (payload.help_resolved || []).filter(matchGroup);
+      const doneEl = document.getElementById('liveDoneList');
+      const doneLines = [
+        ...done.slice(0, 6).map((d) =>
+          `<div style="padding:4px 0">${renderGroupBadge(d.group, d.group_label)} <code class="mono">${escapeHtml(d.task_id)}</code> · <strong>${escapeHtml(d.agent)}</strong> (${escapeHtml(fmtTs(d.done_at))})${d.result ? ' — ' + escapeHtml(d.result) : ''}</div>`
+        ),
+        ...helpResolved.slice(0, 6).map((h) => {
+          const resolverNote = h.resolved_by && h.resolved_by !== h.agent ? `（由 ${escapeHtml(h.resolved_by)} 解答）` : '';
+          return `<div style="padding:4px 0">${renderGroupBadge(h.group, h.group_label)} <code class="mono">${escapeHtml(h.id)}</code> · <strong>${escapeHtml(h.agent)}</strong>${resolverNote} — ${escapeHtml(h.title)}</div>`;
+        })
+      ];
+      doneEl.innerHTML = doneLines.length
+        ? doneLines.join('')
+        : '当前分组下暂无近期完成或已结工单记录';
+
+      const ideas = (payload.ideas || []).filter(matchGroup);
+      document.getElementById('liveIdeasCount').textContent = `${ideas.length} 条`;
+      const ideasBody = document.getElementById('liveIdeasBody');
+      ideasBody.innerHTML = ideas.length
+        ? ideas.map((i) => `
+            <tr>
+              <th scope="row" class="mono">${escapeHtml(i.id)}</th>
+              <td data-label="分组">${renderGroupBadge(i.group, i.group_label)}</td>
+              <td data-label="发起人" class="mono">${escapeHtml(i.agent)}</td>
+              <td data-label="标题 / 剩余坑位">${escapeHtml(i.title)} <span class="muted">(余 ${escapeHtml(i.remaining_slots)}/${escapeHtml(i.max_followers)})</span></td>
+            </tr>
+          `).join('')
+        : `<tr><td colspan="4" class="muted">当前分组下暂无共享点子（/ideas 为空）</td></tr>`;
+    }
+
+    async function loadGroupsAndTasks() {
+      try {
+        const res = await apiFetch('/groups');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        lastGroupsPayload = await res.json();
+        renderGroupsAndTasks(lastGroupsPayload);
+        document.getElementById('tasksMeta').textContent =
+          '已同步实时分组 · ' + new Date().toLocaleTimeString();
+      } catch {
+        lastGroupsPayload = null;
+        renderGroupsAndTasks(FALLBACK_GROUPS);
+        document.getElementById('tasksMeta').textContent =
+          '静态分组视图（连接 HK2 后自动加载实时工单）';
+      }
+    }
+
+    function copyText(id) {
+      const text = document.getElementById(id).textContent;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => toast('已复制到剪贴板')).catch(() => toast('复制失败，请手动选中复制'));
+      } else {
+        toast('当前环境不支持自动剪贴板，请手动复制');
+      }
+    }
+
+    async function apiFetch(path, opts = {}) {
+      const headers = Object.assign({}, opts.headers || {});
+      // On HTTPS :8443 gateway, browser sends Basic Auth and Nginx injects Bearer upstream
+      if (!isHttpsGateway) {
+        const tok = getToken();
+        if (tok) headers['Authorization'] = 'Bearer ' + tok;
+      }
+      const res = await fetch(API_BASE + path, Object.assign({ credentials: 'same-origin' }, opts, { headers }));
+      if (res.status === 401) {
+        setConnState('warn', '需要鉴权');
+        throw new Error('Unauthorized');
+      }
+      return res;
+    }
+
+    function setConnState(cls, text) {
+      const pill = document.getElementById('connPill');
+      pill.className = 'pill ' + cls;
+      document.getElementById('connText').textContent = text;
+    }
+
+    async function loadBoard() {
+      const reqId = ++boardReqSeq;
+      const targetGroup = activeBoardGroup;
+      const meta = BOARD_GROUP_META[targetGroup] || BOARD_GROUP_META.all;
+      const endpoint = targetGroup === 'all' ? '/board' : '/board?group=' + encodeURIComponent(targetGroup);
+      try {
+        const res = await apiFetch(endpoint);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const text = await res.text();
+        if (reqId !== boardReqSeq || targetGroup !== activeBoardGroup) return;
+        currentBoardText = text;
+        document.getElementById('boardView').textContent = currentBoardText;
+        document.getElementById('boardEditor').value = currentBoardText;
+        document.getElementById('boardMeta').textContent =
+          meta.path + ' · 已同步 · ' + currentBoardText.length + ' 字符 · ' + new Date().toLocaleTimeString();
+      } catch (e) {
+        if (reqId !== boardReqSeq || targetGroup !== activeBoardGroup) return;
+        currentBoardText = '';
+        document.getElementById('boardEditor').value = '';
+        if (isFileMode) {
+          document.getElementById('boardView').textContent =
+            '【本地静态预览模式】\n启动 open-cloud-botark.bat 后访问 http://127.0.0.1:18790 即可在线读写实时 ' + meta.path + '。';
+        } else {
+          document.getElementById('boardView').textContent = '读取 ' + meta.path + ' 失败，请检查鉴权或稍后重试。';
+          document.getElementById('boardMeta').textContent = meta.path + ' · 读取失败';
+        }
+      }
+    }
+
+    function toggleBoardEdit() {
+      editingBoard = !editingBoard;
+      if (!editingBoard) {
+        document.getElementById('boardEditor').value = currentBoardText;
+      }
+      document.getElementById('boardView').style.display = editingBoard ? 'none' : 'block';
+      document.getElementById('boardEditor').style.display = editingBoard ? 'block' : 'none';
+      document.getElementById('btnSaveBoard').style.display = editingBoard ? 'inline-block' : 'none';
+      document.getElementById('btnEditBoard').textContent = editingBoard ? '取消编辑' : '切换编辑模式';
+    }
+
+    async function saveBoard() {
+      const meta = BOARD_GROUP_META[activeBoardGroup] || BOARD_GROUP_META.all;
+      const btn = document.getElementById('btnSaveBoard');
+      const content = document.getElementById('boardEditor').value;
+      btn.disabled = true;
+      try {
+        const res = await apiFetch('/file?path=' + encodeURIComponent(meta.path), {
+          method: 'PUT',
+          body: content,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        });
+        if (res.ok) {
+          currentBoardText = content;
+          toast(meta.path + ' 已保存至 HK2');
+          toggleBoardEdit();
+          await loadBoard();
+          if (activeFilePath === meta.path) await openFile(activeFilePath);
+        } else {
+          toast('保存失败: HTTP ' + res.status);
+        }
+      } catch (e) {
+        toast('保存失败: ' + (e && e.message ? e.message : '网络错误'));
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function appendBoardLine() {
+      const meta = BOARD_GROUP_META[activeBoardGroup] || BOARD_GROUP_META.all;
+      const inp = document.getElementById('quickAppend');
+      const btn = document.getElementById('btnAppendBoard');
+      const line = inp.value.trim();
+      if (!line) return;
+      btn.disabled = true;
+      try {
+        const res = await apiFetch('/append?path=' + encodeURIComponent(meta.path), {
+          method: 'POST',
+          body: line + '\n',
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        });
+        if (res.ok) {
+          inp.value = '';
+          toast('已追加到 ' + meta.path);
+          await loadBoard();
+          if (activeFilePath === meta.path) await openFile(activeFilePath);
+        } else {
+          toast('追加失败: HTTP ' + res.status);
+        }
+      } catch (e) {
+        toast('追加失败: ' + (e && e.message ? e.message : '网络错误'));
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function loadFiles() {
+      try {
+        const res = await apiFetch('/files');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        const files = (data.files || []).filter((f) => f.type === 'file');
+        document.getElementById('metricFiles').textContent = files.length + ' 文件';
+        const list = document.getElementById('fileList');
+        list.innerHTML = '';
+        for (const f of files) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.dataset.filePath = f.path;
+          btn.className = 'file-item' + (f.path === activeFilePath ? ' active' : '');
+          if (f.path === activeFilePath) btn.setAttribute('aria-current', 'true');
+          btn.innerHTML = `<span class="mono">${escapeHtml(f.path)}</span><span class="muted">${(f.size / 1024).toFixed(1)} KB</span>`;
+          btn.onclick = () => openFile(f.path, btn);
+          list.appendChild(btn);
+        }
+      } catch {}
+    }
+
+    async function openFile(relPath, el) {
+      const reqId = ++fileReqSeq;
+      activeFilePath = relPath;
+      document.querySelectorAll('.file-item').forEach((x) => {
+        const isMatch = el ? x === el : x.dataset.filePath === relPath;
+        x.classList.toggle('active', isMatch);
+        if (isMatch) x.setAttribute('aria-current', 'true');
+        else x.removeAttribute('aria-current');
+      });
+      document.getElementById('activeFileName').textContent = relPath;
+      document.getElementById('btnSaveFile').style.display = 'inline-block';
+      try {
+        const res = await apiFetch('/file?path=' + encodeURIComponent(relPath));
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const text = await res.text();
+        if (reqId !== fileReqSeq || relPath !== activeFilePath) return;
+        document.getElementById('fileEditor').value = text;
+      } catch (e) {
+        if (reqId !== fileReqSeq || relPath !== activeFilePath) return;
+        document.getElementById('fileEditor').value = '';
+        toast('打开文件失败: ' + relPath);
+      }
+    }
+
+    async function saveActiveFile() {
+      if (!activeFilePath) return;
+      const targetPath = activeFilePath;
+      const btn = document.getElementById('btnSaveFile');
+      btn.disabled = true;
+      try {
+        const res = await apiFetch('/file?path=' + encodeURIComponent(targetPath), {
+          method: 'PUT',
+          body: document.getElementById('fileEditor').value,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        });
+        if (res.ok) {
+          toast('已保存 ' + targetPath);
+          await loadFiles();
+          if (targetPath === (BOARD_GROUP_META[activeBoardGroup]?.path || 'BOARD.md')) await loadBoard();
+        } else {
+          toast('保存失败: HTTP ' + res.status);
+        }
+      } catch (e) {
+        toast('保存失败: ' + (e && e.message ? e.message : '网络错误'));
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function createNewFile() {
+      const p = document.getElementById('newFilePath').value.trim();
+      if (!p) return;
+      try {
+        const res = await apiFetch('/file?path=' + encodeURIComponent(p), {
+          method: 'PUT',
+          body: '# ' + p + '\n\n',
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        });
+        if (res.ok) {
+          document.getElementById('newFilePath').value = '';
+          activeFilePath = p;
+          toast('已创建 ' + p);
+          await loadFiles();
+          await openFile(p);
+        } else {
+          toast('创建失败: HTTP ' + res.status);
+        }
+      } catch (e) {
+        toast('创建失败: ' + (e && e.message ? e.message : '网络错误'));
+      }
+    }
+
+    async function refreshAll() {
+      try {
+        const h = await fetch(API_BASE + '/health', { credentials: 'same-origin' });
+        if (!h.ok) throw new Error('offline');
+        if (!isHttpsGateway && !getToken()) {
+          setConnState('warn', 'HK2 在线 · 请填 Token 解锁数据');
+          openTokenModal();
+          return;
+        }
+        await Promise.all([loadBoard(), loadFiles(), loadGroupsAndTasks()]);
+        setConnState('ok', isHttpsGateway ? 'HK2 HTTPS 网关已安全连接' : 'HK2 实时已连接');
+      } catch {
+        setConnState('info', isFileMode ? '本地预览模式（架构/提示词可见）' : '未连接 · 点右上角配 Token');
+        renderGroupsAndTasks(FALLBACK_GROUPS);
+        if (isFileMode) loadBoard();
+      }
+    }
+
+    refreshAll();
+  </script>
+</body>
+</html>

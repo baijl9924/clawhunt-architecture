@@ -1,0 +1,78 @@
+services:
+  proxy-hub:
+    image: metacubex/mihomo:latest
+    container_name: proxy-hub
+    restart: unless-stopped
+    volumes:
+      - ./proxy-hub/config.yaml:/root/.config/mihomo/config.yaml:ro
+    networks:
+      - botark-net
+
+  shared-hub:
+    image: node:22-alpine
+    container_name: shared-hub
+    restart: unless-stopped
+    working_dir: /app
+    command: ["node", "server.mjs"]
+    environment:
+      SHARED_ROOT: /srv/muse-shared
+      SHARED_FILE_UID: "1000"
+      SHARED_FILE_GID: "1000"
+      HOST: 0.0.0.0
+      PORT: "18790"
+      SHARED_TOKEN: ${SHARED_TOKEN}
+      GATEWAY_USER: ${GATEWAY_USER:-botark}
+      GATEWAY_PASSWORD: ${GATEWAY_PASSWORD:-}
+      BOTARK_VNC_PASSWORD: ${BOTARK_VNC_PASSWORD:-}
+    ports:
+      - "127.0.0.1:18790:18790"
+    volumes:
+      - ./shared-hub/server.mjs:/app/server.mjs:ro
+      - ./dashboard/index.html:/app/dashboard.html:ro
+      - /srv/muse-shared:/srv/muse-shared
+    networks:
+      - botark-net
+
+  botark-hub:
+    image: botark-cloud-botark-hub:v0.29-muse-only
+    container_name: botark-hub
+    restart: unless-stopped
+    shm_size: "1gb"
+    mem_limit: "4200m"
+    depends_on:
+      - proxy-hub
+      - shared-hub
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=1
+      - net.ipv6.conf.default.disable_ipv6=1
+    environment:
+      VNC_PASSWORD: ${BOTARK_VNC_PASSWORD}
+      VNC_GEOMETRY: ${VNC_GEOMETRY:-1440x900}
+      BOTARK_MUSE_ONLY: "${BOTARK_MUSE_ONLY:-1}"
+      BOTARK_DORMANT_ALL: "${BOTARK_DORMANT_ALL:-0}"
+      BOTARK_ACTIVE_GROUPS: "${BOTARK_ACTIVE_GROUPS:-}"
+      BOTARK_DORMANT_GROUPS: "${BOTARK_DORMANT_GROUPS:-}"
+      BOTARK_MUSE_API_ENABLED: "${BOTARK_MUSE_API_ENABLED:-1}"
+      BOTARK_MUSE_API_HOST: "0.0.0.0"
+      BOTARK_MUSE_API_PORT: "${BOTARK_MUSE_API_PORT:-19480}"
+      BOTARK_MUSE_API_TOKEN: ${BOTARK_MUSE_API_TOKEN}
+      BOTARK_DISPATCH_AUTOSTART: "0"
+      BOTARK_AUTOPILOT_LLM_KEY: ${BOTARK_AUTOPILOT_LLM_KEY:-}
+      BOTARK_AGENT_DEFAULT_PASSWORD: ${BOTARK_AGENT_DEFAULT_PASSWORD:-}
+      BOTARK_SHARED_HUB_URL: "http://shared-hub:18790"
+      BOTARK_SHARED_TOKEN: ${SHARED_TOKEN}
+    ports:
+      - "${VNC_BIND_ADDR:-127.0.0.1}:6080:6080"
+      - "127.0.0.1:19480:19480"
+    volumes:
+      - /srv/botark-data:/home/botark/.config/botark
+      - /srv/botark-keyring:/home/botark/.local/share/keyrings
+      - /srv/muse-shared:/home/botark/shared
+      - ./botark-build-ctx/entrypoint.sh:/usr/local/bin/entrypoint.sh:ro
+      - ./botark-build-ctx/opencode-go-relay.mjs:/usr/local/bin/opencode-go-relay.mjs:ro
+    networks:
+      - botark-net
+
+networks:
+  botark-net:
+    driver: bridge

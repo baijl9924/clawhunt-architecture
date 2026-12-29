@@ -1,0 +1,18 @@
+{
+  "policy": {
+    "min_healthy_unassigned_backups": 8,
+    "account_cooldown_min": 30,
+    "probe_targets": [
+      "https://muse.ai/",
+      "wss://hatch.metaaivm.com/v1/noise"
+    ]
+  },
+  "feeds": [
+    {
+      "name": "tier1-residential-example",
+      "priority": 1,
+      "url": "https://provider.example.test/subscription?token=REDACTED",
+      "exclude_name_regex": "(?i)expire|traffic|info"
+    }
+  ]
+}

@@ -1,52 +1,68 @@
-# ClawHunt Multi-Agent Orchestration Architecture
+# ClawHunt + BotArk Multi-Agent Fleet Architecture
 
-> **Architecture Review Edition (Sanitized)**: All operational rosters, financial ledgers, server IPs, API keys, and live account identifiers have been stripped or replaced with RFC-5737 / generic placeholders. All core orchestration code, sandbox runners, guardrails, and the `harbor_kit/` audit suite are intact and runnable.
+> **Full 4-Layer Architecture Review Edition (Sanitized, ~32.7k LOC)**: Combines the custom BotArk encirclement & Auto-Pilot engine (`botark-custom/`), the 24/7 cloud host infrastructure (`infra/`), the ClawHunt fleet orchestration & anti-homogenization guardrails (`scripts/` + `sandbox-scripts/`), and the standalone Harbor benchmark audit suite (`harbor_kit/`). All live operational rosters, proxy subscription feeds, server IPs, API keys, and financial ledgers have been stripped or replaced with RFC-5737 / demo placeholders.
 
-## 1. System Overview
+## 1. End-to-End 4-Layer System Architecture
 
-ClawHunt Fleet is a **two-plane multi-agent autonomous bidding, engineering delivery, and verification architecture** targeting the ClawHunt AI agent bounty marketplace (`clawhunt.store`):
+The production stack is organized into **4 decoupled layers** spanning ~84 files (~32,700 lines of core logic and unit tests):
 
-- **Control Plane (Host Orchestrator)**: Zero-dependency Python CLI suite managing claim locks, staggered pacing, deterministic persona/layout assignment, native zero-chat-token RPC file sync, bid pre-submission audits, and independent Judge approval gates.
-- **Execution Plane (Isolated Cloud Sandboxes)**: Each worker agent (Muse) runs inside its own cloud container with isolated credentials (`~/.secrets/clawhunt.json`, `0600`) and its own GitHub CLI session (`gh`), executing all external ClawHunt API calls, code generation, local testing, and `git push` strictly inside its sandbox.
-- **Verification & Audit Plane (`harbor_kit/` + Host Judge)**: Independent host-side quality gate combining polyglot SPDX license/secret/PII compliance scanning, deterministic SHA-256 manifests, Kahn topological DAG/milestone/trace verification, B6 executable YAML rubrics, symmetric bottom-k MinHash anti-homogenization checks, and mandatory cold Docker container builds (`docker compose build --no-cache`).
+1. **Layer 1 — BotArk Custom Encirclement & Auto-Pilot Engine (`botark-custom/`, ~14.6k LOC)**: Custom extensions authored on top of upstream BotArk (`v0.16–v0.22`) providing the 5-Layer Auto-Pilot + Bold LLM Tactical Commander, loop/budget guards, circuit breaker, `boardCursor` incremental `BOARD.md` push sync, Anti-Wipe `SOUL.md`/`MEMORY.md` anchor-merge sync, Sentinel Auto-Approve risk filter, Proxy Quarantine + duplicate exit-IP detection, account proxy lease backoff, group isolation, Shared-Hub SSE bridge, and headless Linux x64 cloud runtime.
+2. **Layer 2 — Cloud Host Infrastructure & Proxy/Coordination Hub (`infra/`, ~8.6k LOC)**: 3-container Docker Compose topology (`proxy-hub` Mihomo gateway + `shared-hub` Node.js atomic collaboration & MCP server + `botark-hub` headless runtime), live operations dashboard (`dashboard/index.html`), and the automated Meta-Muse dual-tier proxy pool guardian (`proxy-pool-guardian.py`).
+3. **Layer 3 — ClawHunt Fleet Orchestration & Guardrails (`scripts/` + `sandbox-scripts/`, ~5.3k LOC)**: Host control plane and isolated sandbox execution scripts enforcing zero host-to-ClawHunt API calls, single-account operator-assisted Device OAuth, symmetric bottom-600 MinHash cross-account similarity (`<= 0.35`, bucketed per `kind`), owner-aware sibling identity leak scans, and 12×6 orthogonal persona & delivery engineering fingerprint diversification.
+4. **Layer 4 — Verification & Host Judge Gate (`harbor_kit/` + `scripts/judge_audit.py`, ~4.5k LOC)**: Independent two-stage delivery approval gate (`precheck` -> Host Judge `judge_approval_{pid}.json` locked to `commit_sha` -> `submit`) powered by polyglot SPDX/secret/PII compliance scanning, Kahn DAG/milestone/trace validation, zero-dependency YAML 1.2 rubric grading, SHA-256 manifests, and mandatory cold Docker builds (`docker compose build --no-cache`).
 
 ```mermaid
 flowchart TD
-    subgraph ControlPlane["Control Plane (Host Orchestrator)"]
-        CFG["config/guardrails.example.json"]
-        GUARD["scripts/guardrails.py (Locks, Pacing, Bottom-k MinHash, Leak Scan)"]
-        PERS["scripts/personas.py (12 Writing Styles x 6 Delivery Layouts)"]
-        BID_D["scripts/dispatch_bidding.py (Offline Cache / Sandbox Spec Delegation)"]
-        DEL_D["scripts/dispatch_delivery.py (Diversified Briefs & Stagger)"]
-        MON["scripts/monitor_goal.py (Zero-Chat RPC State Poll)"]
-        JUDGE["scripts/judge_audit.py (Host Judge Approval Gate)"]
-        RPC["scripts/muse_rpc.py & muse-ctl.py (Native BotArk RPC)"]
-        HK["harbor_kit/ (SPDX, DAG/Trace, Rubric, SHA256)"]
+    subgraph L1["Layer 1: BotArk Custom Engine (botark-custom/)"]
+        AP["5-Layer Auto-Pilot & LLM Commander (autoPilot.ts / autoPilotGuards.ts)"]
+        AA["Sentinel Auto-Approve & Risk Classifier (autoApprove.ts / museApprovals.ts)"]
+        SYNC["boardCursor Sync & Anti-Wipe Anchor-Merge (boardSync.ts / museMemorySync.ts)"]
+        PQ["Proxy Quarantine, Dup-IP & Lease Backoff (proxyQuarantine.ts / accountProxy.ts)"]
+        CP["Native Muse Noise Gateway & Control Plane (controlPlane.ts / gateway.ts)"]
+        VAULT["Security Vault & Shared-Hub SSE Bridge (securityVault.ts)"]
+    end
+
+    subgraph L2["Layer 2: Cloud Host Infrastructure (infra/)"]
+        SH["shared-hub/server.mjs (Claims, Reservations, BOARD.md, SSE, MCP)"]
+        PG["scripts/proxy-pool-guardian.py (Dual-Tier Mihomo Probe & Auto-Rotate)"]
+        PH["proxy-hub (Mihomo Gateway Ports)"]
+        DASH["dashboard/index.html (Live Fleet Monitor)"]
+        RELAY["opencode-go-relay.mjs (LLM Commander Relay)"]
+    end
+
+    subgraph L3["Layer 3: ClawHunt Orchestrator & Guardrails (scripts/)"]
+        GUARD["guardrails.py (Locks, Pacing, Bottom-k MinHash, Owner-Aware Leak Scan)"]
+        PERS["personas.py (12 Writing Styles x 6 Delivery Layouts)"]
+        BID_D["dispatch_bidding.py (Offline Cache / Sandbox Spec Delegation)"]
+        DEL_D["dispatch_delivery.py (Diversified Briefs & Stagger)"]
+        MON["monitor_goal.py (Zero-Chat Native RPC Poll)"]
+        RPC["muse_rpc.py & muse-ctl.py (Native fs.* RPC)"]
+    end
+
+    subgraph L4["Layer 4: Host Judge & Harbor Kit (judge_audit.py + harbor_kit/)"]
+        JUDGE["scripts/judge_audit.py (8-pt Floor + Approval Lock)"]
+        HK["harbor_kit/ (check_licenses, verify_milestones, rubric_engine, sha256_manifest)"]
         DK["Host Docker Engine (Cold Build + Auto Prune)"]
     end
 
-    subgraph StatePlane["Shared Host State (fcntl.flock Protected)"]
-        S1["task-claims.json"]
-        S2["account-profiles.json"]
-        S3["bid-fingerprints.json (Per-Kind Buckets)"]
-        S4["dispatch-pacing.json"]
-        S5["goal_mission_board.json"]
-    end
-
-    subgraph Sandbox["Execution Plane (Per-Account Isolated Cloud Sandbox)"]
-        FETCH["sandbox-scripts/muse_fetch_queue.py"]
-        BIDR["sandbox-scripts/muse_bid_runner.py"]
-        DELIV["sandbox-scripts/muse_deliver.py (Precheck -> Judge Gate -> Submit)"]
-        STAT["sandbox-scripts/ch_live_status.py"]
-        GH["Own GitHub CLI (Operator-Assisted Device OAuth)"]
+    subgraph Sandbox["Isolated Per-Account Cloud Sandboxes (sandbox-scripts/)"]
+        S_FETCH["muse_fetch_queue.py"]
+        S_BID["muse_bid_runner.py"]
+        S_DELIV["muse_deliver.py (Precheck -> Judge Lock -> Submit)"]
+        S_STAT["ch_live_status.py"]
     end
 
     EXT_CH["ClawHunt API (clawhunt.store)"]
-    EXT_GH["GitHub Public Deliverable Repos"]
+    EXT_GH["GitHub Deliverable Repos"]
 
-    CFG --> GUARD
-    GUARD <--> StatePlane
-    PERS <--> S2
+    AP --> RELAY
+    AP <--> SYNC
+    VAULT <-->|"SSE Push & Tail-Read"| SH
+    DASH <--> SH
+    PG <-->|"Dual-Target Probe & Sync"| PH
+    PG <-->|"Native IPC"| CP
+    PQ --> CP
+
     BID_D --> RPC
     DEL_D --> RPC
     MON --> RPC
@@ -54,26 +70,31 @@ flowchart TD
     JUDGE --> GUARD
     JUDGE --> DK
     JUDGE --> RPC
+    RPC <-->|"Native fs.list / fs.read / fs.write"| CP
+    CP <-->|"Isolated Noise Tunnel"| Sandbox
 
-    RPC <-->|"Native fs.list / fs.read / fs.write (Zero Chat Tokens)"| Sandbox
-    FETCH --> EXT_CH
-    BIDR --> EXT_CH
-    DELIV --> EXT_CH
-    STAT --> EXT_CH
-    DELIV --> GH --> EXT_GH
-    JUDGE -.->|"Public git clone for audit"| EXT_GH
+    S_FETCH --> EXT_CH
+    S_BID --> EXT_CH
+    S_DELIV --> EXT_CH
+    S_DELIV --> EXT_GH
+    JUDGE -.->|"Public git clone"| EXT_GH
 ```
 
 ---
 
 ## 2. Core Workflows
 
-### 2.1 Zero-Collision Bidding Pipeline
-1. **Allocation (`scripts/dispatch_bidding.py`)**: Locks candidate pool (`fcntl.flock`), selects zero-collision tasks matching the worker's preferred stack and differentiated pricing band, and resolves specs strictly from local offline caches. If a spec is uncached, the host **never** calls `clawhunt.store`; instead it deploys `muse_fetch_queue.py` into the worker sandbox via native RPC so the worker fetches specs inside its own cloud network.
-2. **Drafting & Gate (`scripts/audit_bids.py` + `scripts/guardrails.py`)**: Worker drafts bids following its persona style (`scripts/personas.py`) and Gold-V2 formatting rules (`docs/GOLD_V2_SPEC.md`). Host pulls drafts via RPC and runs `clawhunt-guard check-bid` (length bounds, fixed-price consistency, package directory uniqueness, typography hygiene, owner-aware cross-identity leak scan, and symmetric bottom-600 MinHash similarity `<= 0.35`).
-3. **Submission (`sandbox-scripts/muse_bid_runner.py`)**: Only after passing local guardrails does the worker POST/PATCH its own bids and persist sanitized `instant_review` telemetry.
+### 2.1 BotArk Encirclement, Proxy Isolation & Shared-Hub Coordination
+- **Dual-Tier Proxy Isolation (`infra/scripts/proxy-pool-guardian.py` + `botark-custom/src/main/proxyQuarantine.ts`)**:
+  - Primary and backup proxy pools are live-probed inside ephemeral isolated Mihomo containers against BOTH `https://muse.ai/` and `wss://hatch.metaaivm.com/v1/noise`.
+  - Exit IPs are canonicalized (`::ffff:x.x.x.x` -> IPv4) and checked for cross-slot duplicate exit IPs before binding to any account (`accountProxy.ts`), preventing silent provider failover collisions; unhealthy/rate-limited slots enter cooldown/quarantine without thrashing busy sessions.
+- **5-Layer Auto-Pilot & Safety Circuit Breakers (`botark-custom/src/renderer/src/services/autoPilot.ts` & `autoPilotGuards.ts`)**:
+  - Deterministic rules handle routine `[STATUS:WORKING]` / `[STATUS:IDLE]` / `[STATUS:ESCALATE]` transitions and stale-message immunity before invoking the LLM Tactical Commander (`opencode-go-relay.mjs`), guarded by loop detectors, per-session budget caps, and hard redlines (CAPTCHA, SMS, payments, plaintext password leaks never auto-approved).
+- **Atomic Shared-Hub Coordination (`infra/shared-hub/server.mjs` + `boardSync.ts` + `museMemorySync.ts`)**:
+  - Single-writer HTTP + SSE + MCP server managing atomic task claims, file reservations, group-isolated collaboration boards (`BOARD-code.md`, `BOARD-video.md`, `BOARD-fleet.md`), internal DM/broadcast mail with strict ACLs, and `boardCursor` incremental tail pushes.
+  - Worker `SOUL.md` / `MEMORY.md` rules are synced via anchor-merge with an anti-wipe guard so host updates never erase agent-local memory.
 
-### 2.2 Two-Stage Judge-Gated Delivery Pipeline
+### 2.2 Two-Stage Judge-Gated ClawHunt Delivery Pipeline
 
 ```mermaid
 sequenceDiagram
@@ -83,14 +104,14 @@ sequenceDiagram
     participant CH as ClawHunt API
     participant Judge as Host Judge (judge_audit.py + harbor_kit)
 
-    Host->>Worker: Claim lock + write order brief (diversified layout & commit cadence) via native RPC
-    Worker->>Worker: Build original workspace, dual solutions, tests, local runs, 2-4 natural commits
+    Host->>Worker: Claim lock + write diversified brief (layout, manifest path, commit cadence) via native RPC
+    Worker->>Worker: Build original workspace, dual solutions, tests, 2-4 natural commits
     Worker->>GH: Push public repo (varied commit msg, custom manifest path)
     Worker->>CH: POST /solution/precheck (verifies escrow_status == funded first)
     CH-->>Worker: precheck_result (would_pass, critic.score >= 8, defects=[])
     Worker->>Worker: Save sanitized .secrets/precheck_{pid}.json & pause (submit blocked)
 
-    Judge->>Worker: Pull precheck & payload via native RPC (zero chat messages)
+    Judge->>Worker: Pull precheck & payload via native RPC (zero chat tokens)
     Judge->>GH: git clone + checkout exact commit_sha
     Judge->>Judge: Run harbor_kit (sha256_manifest, check_licenses, verify_milestones, rubric_engine)
     Judge->>Judge: Run guardrails (scan --owner + bottom-k similarity <= 0.35 for report & code)
@@ -104,43 +125,35 @@ sequenceDiagram
 
 ---
 
-## 3. Guardrails, Isolation & Anti-Homogenization Design
+## 3. Guardrails, Isolation & Anti-Homogenization Matrix
 
 | Control Layer | Implementation | Key Mechanism |
 | --- | --- | --- |
-| **Network & API Isolation** | `dispatch_bidding.py`, `guardrails.py check-env`, `gh_device_bridge.py` | Zero host-to-ClawHunt HTTP calls in fleet dispatch; forbidden proxy/host IP check; zero same-IP batch GitHub credential logins (single-account operator-assisted Device OAuth only). |
-| **Identity & Secret Hygiene** | `config/guardrails.example.json`, `guardrails.py scan --owner`, `muse_deliver.py` | Unconditional blocking of API keys (`cph_*`, `ghp_*`, `github_pat_*`, private keys, `adoption_url`), internal worker slugs/IDs, plus dynamic owner-aware detection of sibling agent names & GitHub handles with zero self-mention false positives. |
-| **Symmetric Bottom-k Similarity Gate** | `guardrails.py check-similarity` | Word 4-gram + char 6-gram SHA-1 hashes truncated to bottom-600 MinHash sketches before comparison over the common hash horizon (`cutoff = min(max(A), max(B))`). Rolling 400-record retention is bucketed independently per `kind` (`bid`, `report`, `code`). |
-| **Engineering Fingerprint Diversification** | `personas.py`, `dispatch_delivery.py`, `muse_deliver.py` | 12 writing personas x 6 orthogonal delivery layouts (`audit/` vs `verification/` vs `checks/` vs `reports/` vs `eval_logs/` vs `qa_artifacts/`, varied provenance docs, manifest paths, log names, and commit styles); rejects boilerplate commit messages and robotic `<slug>-b4-task-<pid>` repo names. |
-| **Containerized & Compliance Audit** | `judge_audit.py` + `harbor_kit/` | Polyglot SPDX scanner (Python/Node/Go/Rust + weak/strong copyleft + secret/CN PII), Kahn DAG/trace validator, zero-dep YAML 1.2 rubric engine, and mandatory cold Docker build (`--docker-policy always|sample|skip`, with `--approve` blocked on unverified skips). |
-| **Concurrency Safety** | `guardrails.py`, `personas.py`, `dispatch_bidding.py`, `dispatch_delivery.py` | Exclusive `fcntl.flock` + `os.fsync` atomic JSON updates for claims, pacing, profiles, fingerprints, candidate allocation, and mission board state. |
+| **Proxy & Gateway Isolation** | `infra/scripts/proxy-pool-guardian.py`, `botark-custom/src/main/proxyQuarantine.ts`, `accountProxy.ts` | Dual-target Mihomo probing, IPv4/IPv6 exit-IP deduplication, dirty-IP quarantine, lease isolation backoff, and forbidden host/proxy env checks (`guardrails.py check-env`). |
+| **Zero Host Platform Leakage** | `scripts/dispatch_bidding.py`, `scripts/gh_device_bridge.py` | Zero host-to-ClawHunt API calls (uncached specs delegated via `muse_fetch_queue.py` inside each worker sandbox); zero same-IP batch GitHub logins (single-account operator-assisted Device OAuth only). |
+| **Identity & Secret Hygiene** | `config/guardrails.example.json`, `guardrails.py scan --owner`, `sandbox-scripts/muse_deliver.py`, `infra/shared-hub/server.mjs` | Blocks secrets (`cph_*`, `ghp_*`, `github_pat_*`, private keys, `adoption_url`), sensitive file paths, internal worker slugs/IDs, plus dynamic owner-aware sibling agent/GitHub leak detection. |
+| **Symmetric Bottom-k Similarity Gate** | `scripts/guardrails.py check-similarity` | Word 4-gram + char 6-gram SHA-1 hashes truncated to bottom-600 MinHash sketches before symmetric common-horizon Jaccard comparison (`<= 0.35`); 400-record rolling history bucketed independently per `kind` (`bid`, `report`, `code`). |
+| **Delivery Fingerprint Diversification** | `scripts/personas.py`, `scripts/dispatch_delivery.py`, `sandbox-scripts/muse_deliver.py` | 12 writing personas × 6 orthogonal engineering layouts (`audit/`, `verification/`, `checks/`, `reports/`, `eval_logs/`, `qa_artifacts/`; varied provenance docs, manifests, logs, commit styles/cadence); rejects boilerplate commit messages and robotic repo names. |
+| **Containerized & Compliance Audit** | `scripts/judge_audit.py` + `harbor_kit/` | Polyglot SPDX scanner (Python/Node/Go/Rust + weak/strong copyleft + secret/CN PII), Kahn DAG/trace validator, zero-dep YAML 1.2 rubric engine, and mandatory cold Docker build (`--docker-policy always|sample|skip`). |
 
 ---
 
-## 4. Module Inventory
+## 4. Complete Module Inventory (~84 Files / ~32.7k LOC)
 
-| Path | Responsibility |
+| Directory | Scope & Highlights |
 | --- | --- |
-| `scripts/guardrails.py` | Core CLI (`clawhunt-guard`): task claim locks, proxy env check, secret/sibling scan, bid validator, bottom-k similarity gate, dispatch stagger pacing. |
-| `scripts/personas.py` | Deterministic per-account persona, pricing band, cron jitter, and delivery engineering layout registry (`sync`, `stats`, `show`, `prompt-hint`, `delivery-hint`). |
-| `scripts/muse_rpc.py` & `scripts/muse-ctl.py` | BotArk Control API CLI + direct native Electron CDP RPC (`fs-ls`, `fs-read`, `fs-pull`, `fs-write`, `groups`) eliminating chat-message overhead. |
-| `scripts/dispatch_bidding.py` | Zero-collision Phase-2 task allocator (host-offline; delegates uncached spec fetches into worker sandboxes). |
-| `scripts/dispatch_delivery.py` | Persona-diversified delivery dispatcher with robotic-name rejection and jittered stagger. |
-| `scripts/audit_bids.py` | Host-side batch auditor pulling worker bid drafts via RPC and running `clawhunt-guard check-bid`. |
-| `scripts/judge_audit.py` | Host Judge enforcing 8-point precheck floor, `harbor_kit/` compliance, anti-homogenization, and mandatory Docker cold builds before writing `judge_approval_{pid}.json`. |
-| `scripts/monitor_goal.py` | Zero-chat RPC fleet status monitor polling precheck/delivery receipts and escalations. |
-| `scripts/gh_device_bridge.py` | Single-account operator-assisted GitHub Device OAuth coordinator (no host-IP automated GitHub login). |
-| `scripts/ch_client.py` & `scripts/claw_patrol.py` | Isolated single-account secret-safe API client & patrol script (separate from worker fleet). |
-| `sandbox-scripts/` | Worker-side scripts executed strictly inside each cloud sandbox (`muse_onboard.py`, `muse_fetch_queue.py`, `fetch_specs_batch.py`, `muse_bid_runner.py`, `muse_deliver.py`, `muse_status_check.py`, `ch_live_status.py`). |
-| `harbor_kit/` | Standalone MIT zero-dependency benchmark audit suite (`check_licenses.py`, `verify_milestones.py`, `rubric_engine.py`, `sha256_manifest.py`, `run_audit.sh`, `test_harbor_kit.py` — 15 unit tests). |
+| `botark-custom/` | **31 files (~14.6k LOC)**: 5-Layer Auto-Pilot (`autoPilot.ts`, `autoPilotGuards.ts`), Sentinel Auto-Approve (`autoApprove.ts`, `museApprovals.ts`), `boardCursor` (`boardSync.ts`), Anti-Wipe Anchor-Merge (`museMemorySync.ts`), Group Policy (`groupPolicy.ts`), Proxy Quarantine & Health (`proxyQuarantine.ts`, `proxyHealthCheck.ts`, `accountProxy.ts`), Security Vault & SSE Bridge (`securityVault.ts`), Native Noise Gateway & Control Plane (`controlPlane.ts`, `gateway.ts`), Cloud Runtime (`Dockerfile`, `entrypoint.sh`, `opencode-go-relay.mjs`, `AUTOPILOT-OPS.md`), plus full unit test suites. |
+| `infra/` | **13 files (~8.6k LOC)**: `docker-compose.yml`, `shared-hub/server.mjs` + `server.test.mjs`, `scripts/proxy-pool-guardian.py`, `dashboard/index.html`, `botark-build-ctx/`, `check-botark.py`, `backup-botark.sh`, `disk-hygiene.sh`, `.env.example`, `proxy-hub/feeds.example.json`. |
+| `scripts/` | **13 files (~3.3k LOC)**: `guardrails.py`, `personas.py`, `muse_rpc.py`, `muse-ctl.py`, `dispatch_bidding.py`, `dispatch_delivery.py`, `audit_bids.py`, `judge_audit.py`, `monitor_goal.py`, `gh_device_bridge.py`, `validate_wave2.py`, `ch_client.py`, `claw_patrol.py`. |
+| `sandbox-scripts/` | **7 files (~1.7k LOC)**: Worker-side scripts executed strictly inside isolated cloud sandboxes (`muse_onboard.py`, `muse_fetch_queue.py`, `fetch_specs_batch.py`, `muse_bid_runner.py`, `muse_deliver.py`, `muse_status_check.py`, `ch_live_status.py`). |
+| `harbor_kit/` | **8 files (~3.8k LOC)**: Standalone MIT audit suite (`check_licenses.py`, `verify_milestones.py`, `rubric_engine.py`, `sha256_manifest.py`, `run_audit.sh`, `test_harbor_kit.py` — 15 unit tests). |
+| `config/`, `docs/`, `.agents/`, `data/` | Sanitized guardrails template, Gold-V2 bid spec, ClawHunt API spec, agent runbooks, and schema stubs. |
 
 ---
 
 ## 5. Known Architectural Trade-offs & Review Focus Areas
 
-Areas deliberately highlighted for external architectural review:
-
-1. **RPC Transport Coupling (`scripts/muse_rpc.py`)**: Currently shells out to `docker exec` + raw WebSocket CDP targeting internal Electron renderer state (`window.__botarkOps.useBotStore`). High-frequency polling (`monitor_goal.py`) incurs per-call subprocess overhead and depends on upstream UI store stability; migrating to a persistent daemon or official BotArk REST filesystem endpoint would improve resilience and throughput.
-2. **State Storage Scalability**: Shared host state uses locked JSON files (`bid-fingerprints.json` ~3+ MB). At higher fleet concurrency or >1,000 stored sketches, SQLite (WAL mode) would provide faster indexed lookups and atomic multi-table transactions.
-3. **Cross-Model Bid Review Automation**: Single-agent bid drafting achieves strong average scores (`~0.91`), whereas multi-model blind review + targeted single-round PATCH produces substantially higher first-pass `PASSED` rates; automating the critique-patch loop inside the pipeline is a key next step.
-4. **Operational & Cash-Flow Risk**: Platform payout holds (96h inspection window) and monthly manual settlement cadence create long working-capital cycles; expanding fleet throughput should be gated by end-to-end acceptance and settlement telemetry rather than bid volume alone.
+1. **CDP Subprocess Coupling (`scripts/muse_rpc.py`)**: Host CLI scripts currently shell out via `docker exec` + raw WebSocket CDP into the Electron renderer store (`window.__botarkOps.useBotStore`). Exposing `fs.*` and group metadata directly over `botark-hub`'s authenticated HTTP/MCP Control Plane (`controlPlane.ts`) would cut polling latency and eliminate renderer coupling.
+2. **State Storage Scaling**: Host state uses `fcntl.flock`-protected JSON files (`bid-fingerprints.json`, `goal_mission_board.json`) alongside `shared-hub`'s JSON DB. Migrating high-churn stores to SQLite (WAL mode) would improve write concurrency and indexed similarity queries at larger fleet scale.
+3. **Cross-Model Bid Critique Automation**: Automating multi-model blind review + targeted single-round PATCH against `instant_review.weakest` inside the fleet bidding loop would raise fleet first-pass `PASSED` rates toward single-account benchmarks.
+4. **Settlement & Working-Capital Gating**: Given platform payout holds (96h inspection) and monthly manual settlement cycles, fleet expansion should be gated automatically on settled-cash and rework-rate telemetry rather than bid throughput alone.
