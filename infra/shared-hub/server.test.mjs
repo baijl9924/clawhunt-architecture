@@ -941,4 +941,55 @@ describe('shared-hub v2.2 HTTP, Security, SSE, MCP, and CLI integration', () => 
       await rm(dirUpgrade, { recursive: true, force: true })
     }
   })
+
+  it('supports approved claim state, 24h review-hold TTL, and silent /claims/heartbeat without event-log bloat', async () => {
+    const t0 = Date.now()
+    const acq = await reqJson(baseUrl, '/claims', {
+      method: 'POST',
+      token: MASTER_TOKEN,
+      body: { task_id: 'deliver-hb-1', agent: 'demo-worker-5', ttl_minutes: 15, group: 'fleet' },
+    })
+    assert.equal(acq.status, 200)
+    const initialExp = acq.data.claim.expires_at
+
+    const beforeEvt = await reqJson(baseUrl, '/events?format=json&limit=1', { token: MASTER_TOKEN })
+    const seqBefore = beforeEvt.data.last_id
+
+    const hb = await reqJson(baseUrl, '/claims/heartbeat', {
+      method: 'POST',
+      token: MASTER_TOKEN,
+      body: { agent: 'demo-worker-5', ttl_minutes: 90 },
+    })
+    assert.equal(hb.status, 200)
+    assert.equal(hb.data.ok, true)
+    assert.ok(hb.data.renewed >= 1)
+
+    const afterEvt = await reqJson(baseUrl, '/events?format=json&limit=1', { token: MASTER_TOKEN })
+    assert.equal(afterEvt.data.last_id, seqBefore, 'Heartbeat must NOT emit SSE events or advance eventSeq')
+
+    const listAfterHb = await reqJson(baseUrl, '/claims', { token: MASTER_TOKEN })
+    const clHb = listAfterHb.data.active.find((c) => c.task_id === 'deliver-hb-1')
+    assert.ok(clHb.expires_at > initialExp + 60 * 60_000, 'Heartbeat must extend lease expiry')
+
+    const toReview = await reqJson(baseUrl, '/claims/transition', {
+      method: 'POST',
+      token: MASTER_TOKEN,
+      body: { task_id: 'deliver-hb-1', author: 'demo-worker-5', actor: 'monitor_goal', state: 'in_review', note: 'precheck=9' },
+    })
+    assert.equal(toReview.status, 200)
+    assert.ok(toReview.data.claim.expires_at >= t0 + 23.5 * 3600_000)
+
+    const toApproved = await reqJson(baseUrl, '/claims/transition', {
+      method: 'POST',
+      token: MASTER_TOKEN,
+      body: { task_id: 'deliver-hb-1', author: 'demo-worker-5', actor: 'judge', state: 'approved', note: 'judge_score=9.2' },
+    })
+    assert.equal(toApproved.status, 200)
+    assert.equal(toApproved.data.claim.state, 'approved')
+    assert.ok(toApproved.data.claim.expires_at >= t0 + 23.5 * 3600_000)
+
+    const approvedList = await reqJson(baseUrl, '/claims?state=approved', { token: MASTER_TOKEN })
+    assert.equal(approvedList.status, 200)
+    assert.ok(approvedList.data.active.some((c) => c.task_id === 'deliver-hb-1'))
+  })
 })

@@ -92,7 +92,9 @@ const VIDEO_AGENT_REGEXES = VIDEO_AGENT_PATTERNS.map(compileAgentPatternRegex)
 const FLEET_AGENT_REGEXES = FLEET_AGENT_PATTERNS.map(compileAgentPatternRegex)
 
 const VALID_GROUP_IDS = new Set(['code', 'video', 'fleet'])
-const VALID_CLAIM_STATES = new Set(['claimed', 'in_review', 'ci_failed'])
+const VALID_CLAIM_STATES = new Set(['claimed', 'in_review', 'approved', 'ci_failed'])
+// Waiting for Host Judge review or formal submission is not offline: hold the lease for 24h
+const REVIEW_HOLD_TTL_MS = 24 * 60 * 60_000
 const VALID_MAIL_PRIORITIES = new Set(['normal', 'high', 'urgent'])
 const COMPACTABLE_BOARDS = new Set(['BOARD.md', 'BOARD-code.md', 'BOARD-video.md', 'BOARD-fleet.md'])
 const WILDCARD_RE = /[*?[\]{}]/
@@ -499,7 +501,7 @@ const MCP_TOOLS = [
       type: 'object',
       properties: {
         group: { type: 'string', enum: ['all', 'code', 'video', 'fleet'] },
-        state: { type: 'string', enum: ['claimed', 'in_review', 'ci_failed'] },
+        state: { type: 'string', enum: ['claimed', 'in_review', 'approved', 'ci_failed'] },
         include_done: { type: 'boolean' },
         include_expired: { type: 'boolean' },
       },
@@ -554,12 +556,12 @@ const MCP_TOOLS = [
   },
   {
     name: 'hub_claim_transition',
-    description: 'Transition an active claim state (claimed | in_review | ci_failed); ci_failed auto-bounces high-priority mail to the task owner.',
+    description: 'Transition an active claim state (claimed | in_review | approved | ci_failed); ci_failed auto-bounces high-priority mail to the task owner.',
     inputSchema: {
       type: 'object',
       properties: {
         task_id: { type: 'string', minLength: 1 },
-        state: { type: 'string', enum: ['claimed', 'in_review', 'ci_failed'] },
+        state: { type: 'string', enum: ['claimed', 'in_review', 'approved', 'ci_failed'] },
         agent: { type: 'string' },
         actor: { type: 'string' },
         author: { type: 'string' },
@@ -2471,6 +2473,25 @@ export function createSharedHub(options = {}) {
     })
   }
 
+  // Silently extend all active leases owned by an agent without emitting SSE events,
+  // so routine liveness heartbeats never push real state changes out of the bounded event ring buffer.
+  async function doClaimHeartbeat(auth, body) {
+    const agent = resolveAuthorizedAgent(auth, body.agent, { required: true, action: 'renew claims' })
+    const ttl_minutes = clampInt(body.ttl_minutes, 60, 5, 1440)
+    return withLock(async () => {
+      const now = Date.now()
+      const pruned = pruneExpired(now)
+      const mine = db.claims.filter((c) => c.agent.toLowerCase() === agent.toLowerCase())
+      const nextExpiry = now + ttl_minutes * 60_000
+      for (const c of mine) {
+        c.expires_at = Math.max(c.expires_at || 0, nextExpiry)
+        c.last_renewed_at = now
+      }
+      if (pruned || mine.length > 0) await persistDb()
+      return { status: 200, data: { ok: true, agent, renewed: mine.length } }
+    })
+  }
+
   async function doClaimRelease(auth, params) {
     const task_id = cleanStr(params.task_id, 120)
     if (!task_id) return { status: 400, data: { ok: false, error: 'task_id is required' } }
@@ -2513,7 +2534,7 @@ export function createSharedHub(options = {}) {
     if (!task_id || !VALID_CLAIM_STATES.has(nextState)) {
       return {
         status: 400,
-        data: { ok: false, error: 'task_id and valid state (claimed|in_review|ci_failed) are required' },
+        data: { ok: false, error: 'task_id and valid state (claimed|in_review|approved|ci_failed) are required' },
       }
     }
 
@@ -2578,6 +2599,9 @@ export function createSharedHub(options = {}) {
         delete claim.ci_log
         delete claim.ci_exit_code
         delete claim.ci_timed_out
+        if (nextState === 'in_review' || nextState === 'approved') {
+          claim.expires_at = Math.max(claim.expires_at || 0, now + REVIEW_HOLD_TTL_MS)
+        }
       }
 
       const info = classifyAgentGroup(claim.agent, claim)
@@ -4076,7 +4100,7 @@ export function createSharedHub(options = {}) {
           const groupFilter = parseGroupFilterParam(url.searchParams.get('group'))
           const stateFilter = cleanStr(url.searchParams.get('state'), 30).toLowerCase()
           if (stateFilter && !VALID_CLAIM_STATES.has(stateFilter)) {
-            return json(res, 400, { ok: false, error: 'Invalid state filter (expected claimed|in_review|ci_failed)' })
+            return json(res, 400, { ok: false, error: 'Invalid state filter (expected claimed|in_review|approved|ci_failed)' })
           }
           const out = await withLock(async () => {
             if (pruneExpired()) await persistDb()
@@ -4118,6 +4142,12 @@ export function createSharedHub(options = {}) {
       if (req.method === 'POST' && url.pathname === '/claims/renew') {
         const body = await readJson(req)
         const result = await doClaimRenew(auth, body)
+        return json(res, result.status, result.data)
+      }
+
+      if (req.method === 'POST' && url.pathname === '/claims/heartbeat') {
+        const body = await readJson(req)
+        const result = await doClaimHeartbeat(auth, body)
         return json(res, result.status, result.data)
       }
 

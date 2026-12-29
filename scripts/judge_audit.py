@@ -29,6 +29,7 @@ SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 HARBOR_KIT = SCRIPT_DIR.parent / "harbor_kit"
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(HARBOR_KIT))
+import hub_tasks
 import muse_rpc
 import rubric_engine as harbor_rubric
 
@@ -464,7 +465,7 @@ def audit_cloned_repo(
 
 def main():
     ap = argparse.ArgumentParser(description="Judge audit a Muse candidate ClawHunt delivery")
-    ap.add_argument("account_id", help="Muse accountId (e.g. acc_worker_example01)")
+    ap.add_argument("account_id", help="Muse accountId (e.g. acc_demo_001)")
     ap.add_argument("--pid", type=int, required=True)
     ap.add_argument("--category", choices=["B4", "B5", "B6"], default="B4")
     ap.add_argument(
@@ -687,6 +688,23 @@ def main():
             "warnings": warnings,
             "failures": failures,
         }
+        if args.approve and not args.local_repo:
+            # Best-effort mirror of Host Judge verdict to Shared-Hub (`approved` extends lease 24h;
+            # `ci_failed` attaches failure log for operator / dashboard visibility). Never blocks local approval.
+            h_code, h_res = hub_tasks.transition(
+                f"deliver-{args.pid}",
+                args.account_id,
+                "approved" if passed_all else "ci_failed",
+                actor="judge_audit",
+                note=f"judge_score={computed_score} critic={critic_score}",
+                log="\n".join(failures) if not passed_all else "",
+            )
+            res["hub_reported"] = (h_code == 200)
+            if h_code != 200:
+                print(
+                    f"WARN hub_tasks transition failed (non-fatal): http={h_code} err={h_res.get('error')}",
+                    file=sys.stderr,
+                )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         sys.exit(0 if passed_all else 1)
     finally:

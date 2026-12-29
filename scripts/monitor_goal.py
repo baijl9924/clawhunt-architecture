@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
+import hub_tasks
 import muse_rpc
 
 BOARD_PATH = pathlib.Path(os.environ.get("CLAWHUNT_BOARD_PATH", "/srv/muse-shared/.state/goal_mission_board.json"))
@@ -100,6 +101,12 @@ def main():
                         }
                         o.update(patch)
                         updates_by_pid[pid] = patch
+                        # Mirror verified receipt to Shared-Hub (never trusting unverified chat claims)
+                        hub_tasks.done(
+                            f"deliver-{pid}",
+                            aid,
+                            result=f"sha={(rec.get('commit_sha') or '')[:12]} score={rec.get('critic_score')}",
+                        )
                     submitted_list.append((slug, pid, rec.get("critic_score"), o.get("status")))
                     # Also check if Phase 2 bid drafts are ready
                     r_bd = muse_rpc.fs_read_bytes(aid, "work/bid_drafts_r1.json", timeout=10)
@@ -126,6 +133,15 @@ def main():
                 if pre.get("precheck_ok"):
                     if o.get("status") != "approved_wait_submit":
                         patch["status"] = "ready_for_judge"
+                        if o.get("status") != "ready_for_judge":
+                            # Verified precheck passed -> transition hub claim to `in_review` (24h review hold TTL)
+                            hub_tasks.transition(
+                                f"deliver-{pid}",
+                                aid,
+                                "in_review",
+                                actor="monitor_goal",
+                                note=f"precheck_score={sc} sha={(sha or '')[:10]}",
+                            )
                     ready_for_judge.append((slug, pid, sc, sha[:10] if sha else "", pre.get("repo_url")))
                 else:
                     patch["status"] = "precheck_below_bar"
@@ -144,6 +160,9 @@ def main():
             dt = ls_d.get("data") or {}
             its = dt.get("entries") or dt.get("files") or (dt if isinstance(dt, list) else [])
             n_files = len(its)
+        if n_files > 0:
+            # Silently extend active lease in Shared-Hub (zero SSE event-log churn)
+            hub_tasks.heartbeat(aid, ttl_minutes=90)
         working_list.append((slug, pid, o["category"], n_files, o.get("status")))
 
     if updates_by_pid:
