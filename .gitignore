@@ -1,0 +1,27 @@
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets & runtime state (never commit)
+.env
+.env.*
+!.env.example
+.secrets/
+*.pem
+*.key
+config/guardrails.json
+
+# Operational rosters & ledgers
+data/main/
+data/wave1/
+data/wave2/
+docs/CLAW_LEDGER.md
+*.bak*
+
+# OS / editor artifacts
+.DS_Store
+*.swp

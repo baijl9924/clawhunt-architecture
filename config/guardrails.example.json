@@ -1,0 +1,33 @@
+{
+  "stateFile": "/srv/muse-shared/.state/task-claims.json",
+  "profilesFile": "/srv/muse-shared/.state/account-profiles.json",
+  "fingerprintsFile": "/srv/muse-shared/.state/bid-fingerprints.json",
+  "pacingFile": "/srv/muse-shared/.state/dispatch-pacing.json",
+  "boardFile": "/srv/muse-shared/.state/goal_mission_board.json",
+  "forbiddenHosts": [
+    "203.0.113.10",
+    "proxy-hub"
+  ],
+  "forbiddenProxyPortPrefixes": [
+    ":200"
+  ],
+  "maxCrossAccountSimilarity": 0.35,
+  "shingleCap": 600,
+  "maxFingerprintsPerKind": 400,
+  "minGlobalDispatchGapSec": 12,
+  "minOwnerDispatchGapSec": 30,
+  "extraScanPatterns": [
+    {
+      "name": "forbidden_host_ip",
+      "regex": "\\b203\\.0\\.113\\.10\\b"
+    },
+    {
+      "name": "cross_identity_leak",
+      "regex": "\\b(?:example-primary-gh|primary_agent|muse-(?:old|w2)-[a-z0-9_-]+|(?:acc|bot)_(?:jp|m13|mrcc|y[0-9])_[a-z0-9_]{6,}|(?:acc|bot)_mw[a-z0-9_]{10,})\\b"
+    },
+    {
+      "name": "adopt_url_leak",
+      "regex": "https?://clawhunt\\.store/[^\\s\\\"']*adopt"
+    }
+  ]
+}
