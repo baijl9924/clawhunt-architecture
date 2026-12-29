@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
-"""Host-side Judge Auditor for Muse deliveries.
+"""Host-side Binary Hard-Gate Auditor (PASS / FAIL) for Muse deliveries.
 
-Enforces BOTH hard constraints before approving a Muse to run `muse_deliver.py --mode submit`:
-  1. 8-point quality floor: platform precheck (would_pass=true, critic.passed=true, critic.score >= 8, defects=[])
-     + harbor_kit/sha256_manifest.py verify
-     + harbor_kit/check_licenses.py (polyglot SPDX + weak/strong copyleft + secret/PII compliance)
-     + harbor_kit/verify_milestones.py (B4 DAG/checkpoints/trace telemetry)
-     + harbor_kit/rubric_engine.py structural validation (B6 rubric.yaml / blocking_criteria.yaml)
-     + containerized Docker verification (`--docker-policy always|sample|skip`, default `always`).
-  2. Anti-homogenization: owner-aware `clawhunt-guard scan --owner` (0 findings) + symmetric bottom-k
-     cross-account similarity <= 0.35 on BOTH delivery report (`kind=report`) and key repo code/docs
-     (`kind=code`), plus engineering fingerprint hygiene (commit message & repo naming).
+Uses platform `critic.score` directly (no artificial +0.5 score inflation) and enforces
+deterministic hard gates before writing `~/.secrets/judge_approval_{pid}.json`:
+  1. Platform precheck floor: `would_pass=true`, `critic.passed=true`, `critic.score >= 8`, `defects=[]`.
+  2. Artifact & content integrity:
+     - `harbor_kit/sha256_manifest.py verify`
+     - `harbor_kit/check_licenses.py` (polyglot SPDX + weak/strong copyleft + secret/PII compliance)
+     - B4/B5 dual-implementation substantive diff check (`reference` vs `alt_impl`)
+     - B4 `mutation_report.json` real thresholds (`total >= 24`, `kill_rate >= 0.85`), non-empty trial/anti-cheat docs,
+       and `harbor_kit/verify_milestones.py --require-all-milestones-traced`
+     - B6 `rubric.yaml` executable schema validation
+  3. Isolated containerized Docker verification (`--docker-policy always|sample|skip`, default `always`):
+     cold `--no-cache` build + verification executed strictly INSIDE an unprivileged `--network=none`
+     container (NEVER runs untrusted repo shell scripts directly on the host).
+  4. Anti-homogenization: owner-aware `clawhunt-guard scan --owner` (0 findings) + symmetric bottom-k
+     cross-account similarity <= 0.35 on delivery report (`kind=report`) and code-first sampled repo
+     implementation/tests/patches (`kind=code`).
 """
 import argparse
+import difflib
 import hashlib
 import json
 import os
@@ -87,8 +94,15 @@ KNOWN_COPYLEFT_PYPI = {
 }
 
 
-def run_cmd(cmd, cwd=None, timeout=180, env=None):
-    merged_env = os.environ.copy()
+def run_cmd(cmd, cwd=None, timeout=180, env=None, clean_env: bool = False):
+    if clean_env:
+        merged_env = {
+            "PATH": os.environ.get("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
+            "HOME": os.environ.get("HOME", "/root"),
+            "LANG": "C.UTF-8",
+        }
+    else:
+        merged_env = os.environ.copy()
     if env:
         merged_env.update(env)
     try:
@@ -98,12 +112,14 @@ def run_cmd(cmd, cwd=None, timeout=180, env=None):
         return -1, (exc.stdout or "") if isinstance(exc.stdout, str) else "", f"timeout after {timeout}s"
 
 
+OUTER_DOCKER_CMD_RE = re.compile(r"^\s*(?:sudo\s+)?docker(?:\s+compose|-compose|\s+build|\s+run)\b", re.M)
+
+
 def should_run_docker(policy: str, sample_rate: float, account_id: str, pid: int) -> bool:
     if policy == "always":
         return True
     if policy == "skip":
         return False
-    # Deterministic hash sampling so re-runs for the same (account_id, pid) make consistent decisions.
     rate = max(0.0, min(1.0, float(sample_rate)))
     if rate <= 0.0:
         return False
@@ -132,7 +148,7 @@ def find_verify_script(repo_dir: pathlib.Path) -> str | None:
 
 
 def run_docker_verification(repo_dir: pathlib.Path, pid: int, run_verify_script: bool = True, timeout: int = 600) -> dict:
-    """Run real cold Docker build + optional repo verify script with guaranteed container/image cleanup."""
+    """Run real cold Docker build + isolated in-container verification (NEVER executes repo scripts on host)."""
     result = {
         "executed": True,
         "ok": False,
@@ -140,9 +156,11 @@ def run_docker_verification(repo_dir: pathlib.Path, pid: int, run_verify_script:
         "build_ok": False,
         "verify_script": None,
         "verify_script_ok": None,
+        "verify_execution_mode": None,
+        "warnings": [],
         "errors": [],
     }
-    rc_info, _, err_info = run_cmd(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=20)
+    rc_info, _, err_info = run_cmd(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=20, clean_env=True)
     if rc_info != 0:
         result["errors"].append(f"docker_daemon_unavailable: {err_info.strip()[:200]}")
         return result
@@ -152,9 +170,13 @@ def run_docker_verification(repo_dir: pathlib.Path, pid: int, run_verify_script:
     img_tag = f"chjudge-img-{suffix}:audit"
     env_extra = {"COMPOSE_PROJECT_NAME": proj_name}
 
-    compose_file = next((repo_dir / n for n in ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml") if (repo_dir / n).is_file()), None)
+    compose_file = next(
+        (repo_dir / n for n in ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml") if (repo_dir / n).is_file()),
+        None,
+    )
     dockerfile = repo_dir / "Dockerfile"
     vscript = find_verify_script(repo_dir)
+    target_image = None
 
     try:
         if compose_file is not None:
@@ -164,11 +186,23 @@ def run_docker_verification(repo_dir: pathlib.Path, pid: int, run_verify_script:
                 cwd=repo_dir,
                 timeout=timeout,
                 env=env_extra,
+                clean_env=True,
             )
             result["build_ok"] = (rc_b == 0)
             if rc_b != 0:
                 result["errors"].append(f"docker compose build --no-cache failed (rc={rc_b}): {(err_b or out_b)[-400:]}")
                 return result
+            rc_img, out_img, _ = run_cmd(
+                ["docker", "compose", "-p", proj_name, "-f", str(compose_file), "images", "-q"],
+                cwd=repo_dir,
+                timeout=30,
+                env=env_extra,
+                clean_env=True,
+            )
+            if rc_img == 0:
+                ids = [ln.strip() for ln in out_img.splitlines() if ln.strip()]
+                if ids:
+                    target_image = ids[0]
         elif dockerfile.is_file():
             result["build_mode"] = "dockerfile"
             rc_b, out_b, err_b = run_cmd(
@@ -176,28 +210,77 @@ def run_docker_verification(repo_dir: pathlib.Path, pid: int, run_verify_script:
                 cwd=repo_dir,
                 timeout=timeout,
                 env=env_extra,
+                clean_env=True,
             )
             result["build_ok"] = (rc_b == 0)
             if rc_b != 0:
                 result["errors"].append(f"docker build --no-cache failed (rc={rc_b}): {(err_b or out_b)[-400:]}")
                 return result
+            target_image = img_tag
         else:
             result["build_mode"] = "none"
             result["errors"].append("missing Dockerfile and docker-compose.yml for containerized verification")
             return result
 
-        if run_verify_script and vscript:
-            result["verify_script"] = vscript
-            rc_v, out_v, err_v = run_cmd(
-                ["bash", vscript],
-                cwd=repo_dir,
-                timeout=timeout,
-                env=env_extra,
-            )
-            result["verify_script_ok"] = (rc_v == 0)
-            if rc_v != 0:
-                result["errors"].append(f"{vscript} failed (rc={rc_v}): {(err_v or out_v)[-400:]}")
+        if run_verify_script:
+            if not vscript:
+                result["verify_script_ok"] = False
+                result["errors"].append(
+                    f"missing verification script (expected one of: {', '.join(VERIFY_SCRIPT_CANDIDATES)})"
+                )
                 return result
+            result["verify_script"] = vscript
+            if not target_image:
+                result["verify_script_ok"] = False
+                result["errors"].append("no built container image available for isolated verification")
+                return result
+
+            script_txt = (repo_dir / vscript).read_text(encoding="utf-8", errors="ignore")
+            non_comment = "\n".join(ln for ln in script_txt.splitlines() if not ln.lstrip().startswith("#"))
+            if OUTER_DOCKER_CMD_RE.search(non_comment):
+                # Never run untrusted outer-docker wrapper scripts on the host; verify isolated container boot only
+                result["verify_execution_mode"] = "isolated_container_smoke_only"
+                result["warnings"].append(
+                    f"{vscript} invokes outer docker CLI; refused host execution for RCE isolation (cold build + container boot verified)"
+                )
+                rc_s, out_s, err_s = run_cmd(
+                    [
+                        "docker", "run", "--rm", "--network=none", "--cap-drop=ALL",
+                        "--security-opt=no-new-privileges", "--entrypoint", "sh",
+                        target_image, "-lc", "true",
+                    ],
+                    timeout=60,
+                    clean_env=True,
+                )
+                if rc_s != 0:
+                    result["verify_script_ok"] = False
+                    result["errors"].append(f"isolated container smoke boot failed (rc={rc_s}): {(err_s or out_s)[-300:]}")
+                    return result
+                result["verify_script_ok"] = None
+            else:
+                result["verify_execution_mode"] = "isolated_container_network_none"
+                inner_cmd = (
+                    "rm -rf /tmp/audit_work && mkdir -p /tmp/audit_work && "
+                    "cp -a /audit_repo/. /tmp/audit_work/ && cd /tmp/audit_work && "
+                    f"bash {vscript}"
+                )
+                rc_v, out_v, err_v = run_cmd(
+                    [
+                        "docker", "run", "--rm", "--network=none", "--cap-drop=ALL",
+                        "--security-opt=no-new-privileges",
+                        "-v", f"{repo_dir}:/audit_repo:ro",
+                        "--entrypoint", "sh",
+                        target_image, "-lc", inner_cmd,
+                    ],
+                    timeout=timeout,
+                    clean_env=True,
+                )
+                result["verify_script_ok"] = (rc_v == 0)
+                if rc_v != 0:
+                    result["errors"].append(
+                        f"isolated container verify ({vscript}) failed (rc={rc_v}): {(err_v or out_v)[-400:]}"
+                    )
+                    return result
 
         result["ok"] = True
         return result
@@ -208,9 +291,140 @@ def run_docker_verification(repo_dir: pathlib.Path, pid: int, run_verify_script:
                 cwd=repo_dir,
                 timeout=120,
                 env=env_extra,
+                clean_env=True,
             )
         elif dockerfile.is_file():
-            run_cmd(["docker", "rmi", "-f", img_tag], timeout=60)
+            run_cmd(["docker", "rmi", "-f", img_tag], timeout=60, clean_env=True)
+
+
+def _normalize_code_for_diff(text: str) -> str:
+    lines = []
+    for ln in text.splitlines():
+        s = ln.strip()
+        if not s or s.startswith("#") or s.startswith("//"):
+            continue
+        lines.append(re.sub(r"\s+", " ", s))
+    return "\n".join(lines)
+
+
+def verify_dual_implementations(repo_dir: pathlib.Path, category: str) -> tuple[list[str], dict]:
+    """Verify B4/B5 repos provide both reference and substantively distinct alternative implementations."""
+    if category not in ("B4", "B5"):
+        return [], {"executed": False, "status": "SKIPPED"}
+
+    ref_cands = ("solution/reference.patch", "solution/solve.sh")
+    alt_cands = (
+        "solution/alt_impl.patch",
+        "solution/alt_impl/alt_impl.patch",
+        "solution/alt_impl/apply_alt_impl.sh",
+    )
+    ref_rel = next((r for r in ref_cands if (repo_dir / r).is_file()), None)
+    alt_rel = next((a for a in alt_cands if (repo_dir / a).is_file()), None)
+    errs = []
+    info = {"executed": True, "ref_path": ref_rel, "alt_path": alt_rel, "similarity": None, "status": "PASS"}
+
+    if not ref_rel:
+        errs.append(f"{category} missing reference implementation ({', '.join(ref_cands)})")
+    if not alt_rel:
+        errs.append(f"{category} missing second distinct implementation ({', '.join(alt_cands)})")
+    if errs:
+        info["status"] = "FAIL"
+        return errs, info
+
+    ref_txt = (repo_dir / ref_rel).read_text(encoding="utf-8", errors="ignore")
+    alt_txt = (repo_dir / alt_rel).read_text(encoding="utf-8", errors="ignore")
+    if len(ref_txt.strip()) < 80:
+        errs.append(f"reference implementation too small ({len(ref_txt.strip())} chars): {ref_rel}")
+    if len(alt_txt.strip()) < 80:
+        errs.append(f"alternative implementation too small ({len(alt_txt.strip())} chars): {alt_rel}")
+
+    if not errs:
+        n_ref = _normalize_code_for_diff(ref_txt)
+        n_alt = _normalize_code_for_diff(alt_txt)
+        sim = round(difflib.SequenceMatcher(None, n_ref, n_alt).ratio(), 4)
+        info["similarity"] = sim
+        if sim > 0.92:
+            errs.append(f"alt_impl ({alt_rel}) is near-identical to reference ({ref_rel}) (similarity={sim} > 0.92)")
+
+    if errs:
+        info["status"] = "FAIL"
+    return errs, info
+
+
+def verify_b4_mutation_metrics(repo_dir: pathlib.Path) -> tuple[list[str], dict]:
+    """Verify B4 mutation report JSON exists and meets real numeric thresholds (mutants >= 24, kill_rate >= 0.85)."""
+    candidates = sorted(
+        fp for fp in repo_dir.rglob("*.json")
+        if fp.is_file()
+        and ("mutation" in fp.name.lower() or "mutant" in fp.name.lower())
+        and not any(part in (".git", "node_modules", "__pycache__") for part in fp.parts)
+    )
+    info = {"executed": True, "file": None, "total_mutants": None, "kill_rate": None, "status": "FAIL"}
+    if not candidates:
+        return ["B4 missing JSON mutation report (*mutation*.json)"], info
+
+    report_path = candidates[0]
+    info["file"] = report_path.relative_to(repo_dir).as_posix()
+    try:
+        data = json.loads(report_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return [f"B4 mutation report invalid JSON ({info['file']}): {exc}"], info
+
+    if not isinstance(data, dict):
+        return [f"B4 mutation report root must be JSON object ({info['file']})"], info
+
+    summary = data.get("summary") if isinstance(data.get("summary"), dict) else data
+    mutants_list = data.get("mutants") or data.get("results") or summary.get("mutants")
+
+    total = None
+    for k in ("total_mutants", "mutants_total", "total", "mutant_count", "tested"):
+        v = summary.get(k) if isinstance(summary, dict) else None
+        if v is None:
+            v = data.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            total = int(v)
+            break
+    if total is None and isinstance(mutants_list, list):
+        total = len(mutants_list)
+
+    killed = None
+    for k in ("killed", "killed_mutants", "mutants_killed"):
+        v = summary.get(k) if isinstance(summary, dict) else None
+        if v is None:
+            v = data.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            killed = int(v)
+            break
+    if killed is None and isinstance(mutants_list, list):
+        killed = sum(
+            1 for m in mutants_list
+            if isinstance(m, dict) and (m.get("killed") is True or str(m.get("status", "")).lower() == "killed")
+        )
+
+    kill_rate = None
+    for k in ("kill_rate", "killed_ratio", "mutation_score", "kill_rate_pct"):
+        v = summary.get(k) if isinstance(summary, dict) else None
+        if v is None:
+            v = data.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            kill_rate = float(v)
+            if kill_rate > 1.0:
+                kill_rate = kill_rate / 100.0
+            break
+    if kill_rate is None and total and total > 0 and killed is not None:
+        kill_rate = killed / float(total)
+
+    info["total_mutants"] = total
+    info["kill_rate"] = round(kill_rate, 4) if kill_rate is not None else None
+
+    errs = []
+    if total is None or total < 24:
+        errs.append(f"B4 mutation report ({info['file']}) total_mutants={total} < 24")
+    if kill_rate is None or kill_rate < 0.85:
+        errs.append(f"B4 mutation report ({info['file']}) kill_rate={info['kill_rate']} < 0.85")
+    if not errs:
+        info["status"] = "PASS"
+    return errs, info
 
 
 def audit_cloned_repo(
@@ -270,16 +484,30 @@ def audit_cloned_repo(
         if not (repo_dir / rel).exists():
             failures.append(f"missing required artifact: {rel}")
 
+    # 2b. Dual-implementation substantive diff check (B4/B5) + B4 content/numeric thresholds
+    dual_errs, dual_impl_summary = verify_dual_implementations(repo_dir, category)
+    failures.extend(dual_errs)
+
+    mutation_summary = {"executed": False, "status": "SKIPPED"}
     if category == "B4":
-        has_mut = any(repo_dir.rglob("*mutation*")) or any(repo_dir.rglob("*mutant*"))
-        has_trial = any(repo_dir.rglob("*trial*"))
-        has_ac = any(repo_dir.rglob("*anti_cheat*")) or any(repo_dir.rglob("*integrity_audit*")) or any(repo_dir.rglob("*test_integrity*"))
-        if not has_mut:
-            failures.append("B4 missing mutation test artifact")
-        if not has_trial:
-            failures.append("B4 missing model trial artifact")
-        if not has_ac:
-            failures.append("B4 missing anti-cheat audit artifact")
+        mut_errs, mutation_summary = verify_b4_mutation_metrics(repo_dir)
+        failures.extend(mut_errs)
+        trial_files = [
+            fp for fp in repo_dir.rglob("*trial*")
+            if fp.is_file() and not any(part in (".git", "node_modules", "__pycache__") for part in fp.parts)
+            and fp.stat().st_size >= 100
+        ]
+        ac_files = [
+            fp for fp in repo_dir.rglob("*")
+            if fp.is_file()
+            and any(k in fp.name.lower() for k in ("anti_cheat", "integrity_audit", "test_integrity"))
+            and not any(part in (".git", "node_modules", "__pycache__") for part in fp.parts)
+            and fp.stat().st_size >= 100
+        ]
+        if not trial_files:
+            failures.append("B4 missing non-empty model trial artifact (>=100 bytes)")
+        if not ac_files:
+            failures.append("B4 missing non-empty anti-cheat audit artifact (>=100 bytes)")
 
     # 3. Engineering fingerprint hygiene (commit message + robotic repo name)
     if (repo_dir / ".git").exists():
@@ -351,11 +579,16 @@ def audit_cloned_repo(
         "known_copyleft_hits": known_copyleft_hits,
     }
 
-    # 6. Harbor Milestone DAG & Trace Validation (B4 or whenever milestones/DAG.json exists)
+    # 6. Harbor Milestone DAG & Trace Validation (enforce all DAG milestones traced)
     milestones_summary = {"executed": False, "status": "SKIPPED"}
     if (repo_dir / "milestones" / "DAG.json").is_file():
         rc_ms, out_ms, err_ms = run_cmd(
-            [sys.executable, str(HARBOR_KIT / "verify_milestones.py"), str(repo_dir)],
+            [
+                sys.executable,
+                str(HARBOR_KIT / "verify_milestones.py"),
+                str(repo_dir),
+                "--require-all-milestones-traced",
+            ],
             timeout=60,
         )
         try:
@@ -372,7 +605,7 @@ def audit_cloned_repo(
         if rc_ms != 0 or ms_res.get("status") != "PASS":
             failures.append(f"harbor_kit/verify_milestones.py FAIL: {(ms_res.get('errors') or [])[:3]}")
 
-    # 7. Harbor Rubric YAML structural check (B6 or whenever rubric.yaml exists)
+    # 7. Harbor Rubric YAML structural & executable-schema check (B6 or whenever rubric.yaml exists)
     rubric_summary = {"executed": False, "status": "SKIPPED"}
     if (repo_dir / "rubric.yaml").is_file():
         try:
@@ -382,7 +615,22 @@ def audit_cloned_repo(
                 failures.append("rubric.yaml contains zero checks")
                 rubric_summary = {"executed": True, "status": "FAIL", "checks": 0}
             else:
-                rubric_summary = {"executed": True, "status": "PASS", "checks": len(checks)}
+                schema_errs = []
+                for idx, ch in enumerate(checks):
+                    if not isinstance(ch, dict):
+                        schema_errs.append(f"check[{idx}] is not a mapping")
+                        continue
+                    w = ch.get("weight", 1.0)
+                    if isinstance(w, bool) or not isinstance(w, (int, float)) or float(w) <= 0:
+                        schema_errs.append(f"check[{idx}] invalid weight={w!r}")
+                    has_exec = any(ch.get(k) for k in ("command", "path", "allowed_paths", "denied_paths"))
+                    if not has_exec:
+                        schema_errs.append(f"check[{idx}] missing executable target (command/path/allowed_paths)")
+                if schema_errs:
+                    failures.append(f"rubric.yaml schema invalid: {schema_errs[:3]}")
+                    rubric_summary = {"executed": True, "status": "FAIL", "checks": len(checks), "errors": schema_errs[:5]}
+                else:
+                    rubric_summary = {"executed": True, "status": "PASS", "checks": len(checks)}
             if (repo_dir / "blocking_criteria.yaml").is_file():
                 bcfg = harbor_rubric.load_yaml_file(repo_dir / "blocking_criteria.yaml")
                 bchecks = bcfg.get("blocking_criteria") or bcfg.get("criteria") or bcfg.get("checks") or []
@@ -409,13 +657,27 @@ def audit_cloned_repo(
         "NOTICE_AND_PROVENANCE.md", "LICENSING.md", "LICENSE_PROVENANCE.md",
         "SHA256SUMS", "checksums.sha256", "Dockerfile",
     }
-    chunks = []
+    code_exts = {".py", ".ts", ".tsx", ".js", ".vue", ".go", ".rs", ".sql", ".sh", ".patch", ".yaml", ".yml"}
+    doc_exts = {".md"}
+    core_dirs = {"solution", "tests", "verifier", "workspace", "src", "app", "lib"}
+
     def _sort_key(fp):
-        name = fp.name.lower()
-        if name == "readme.md": return (0, fp.as_posix())
-        if name == "instruction.md": return (1, fp.as_posix())
-        if "license" in name or "provenance" in name: return (9, fp.as_posix())
-        return (2, fp.as_posix())
+        rel = fp.relative_to(repo_dir)
+        top = rel.parts[0].lower() if rel.parts else ""
+        ext = fp.suffix.lower()
+        if ext in code_exts and top in core_dirs:
+            return (0, rel.as_posix())
+        if ext in code_exts:
+            return (1, rel.as_posix())
+        if ext in doc_exts and fp.name.lower() in ("instruction.md", "readme.md"):
+            return (2, rel.as_posix())
+        return (3, rel.as_posix())
+
+    chunks = []
+    total_chars = 0
+    doc_chars = 0
+    MAX_TOTAL_CHARS = 80_000
+    MAX_DOC_CHARS = 20_000
     for fp in sorted(repo_dir.rglob("*"), key=_sort_key):
         if not fp.is_file():
             continue
@@ -423,10 +685,23 @@ def audit_cloned_repo(
             continue
         if fp.name in ignored_names:
             continue
-        if fp.suffix in (".md", ".py", ".ts", ".tsx", ".js", ".vue", ".go", ".sql", ".sh", ".yaml", ".yml"):
-            if fp.stat().st_size < 40000:
-                chunks.append(f"### {fp.relative_to(repo_dir).as_posix()}\n" + fp.read_text(encoding="utf-8", errors="ignore"))
-        if sum(len(c) for c in chunks) > 80000:
+        ext = fp.suffix.lower()
+        if ext not in code_exts and ext not in doc_exts:
+            continue
+        if fp.stat().st_size >= 40000:
+            continue
+        piece = f"### {fp.relative_to(repo_dir).as_posix()}\n" + fp.read_text(encoding="utf-8", errors="ignore")
+        if ext in doc_exts:
+            if doc_chars >= MAX_DOC_CHARS:
+                continue
+            piece = piece[: max(0, MAX_DOC_CHARS - doc_chars)]
+            doc_chars += len(piece)
+        if total_chars + len(piece) > MAX_TOTAL_CHARS:
+            piece = piece[: max(0, MAX_TOTAL_CHARS - total_chars)]
+        if piece:
+            chunks.append(piece)
+            total_chars += len(piece)
+        if total_chars >= MAX_TOTAL_CHARS:
             break
     code_bundle.write_text("\n\n".join(chunks), encoding="utf-8")
     rc_sc, out_sc, _ = run_cmd(
@@ -440,10 +715,11 @@ def audit_cloned_repo(
     if rc_sc != 0:
         failures.append(f"code homogenization FAIL: sim={sim_code.get('maxCrossAccountSimilarity')} closest={sim_code.get('closestOtherOwner')}")
 
-    # 9. Mandatory / Sampled Containerized Docker Verification
-    docker_result = {"executed": False, "ok": None, "build_mode": None, "errors": []}
+    # 9. Mandatory / Sampled Isolated Containerized Docker Verification
+    docker_result = {"executed": False, "ok": None, "build_mode": None, "errors": [], "warnings": []}
     if run_docker:
         docker_result = run_docker_verification(repo_dir, pid, run_verify_script=run_verify_script)
+        warnings.extend(docker_result.get("warnings") or [])
         if not docker_result.get("ok"):
             failures.extend(docker_result.get("errors") or ["docker verification failed"])
 
@@ -453,6 +729,8 @@ def audit_cloned_repo(
         "manifest_path": manifest_rel,
         "manifest_status": manifest_report.get("status"),
         "provenance_doc": prov_found,
+        "dual_impl_summary": dual_impl_summary,
+        "mutation_summary": mutation_summary,
         "spdx_summary": spdx_summary,
         "milestones_summary": milestones_summary,
         "rubric_summary": rubric_summary,
@@ -582,11 +860,15 @@ def main():
             shutil.copytree(args.local_repo, repo_dir, symlinks=False)
             repo_ready = True
         else:
-            rc, _, err = run_cmd(["git", "clone", "--depth", "5", repo_url, str(repo_dir)], timeout=90)
+            rc, _, err = run_cmd(["git", "clone", "--depth", "50", repo_url, str(repo_dir)], timeout=90)
             if rc != 0:
                 failures.append(f"git clone failed: {err[:240]}")
             else:
                 rc_co, _, err_co = run_cmd(["git", "checkout", commit_sha], cwd=repo_dir, timeout=30)
+                if rc_co != 0:
+                    # Fallback for repos with >50 natural commits
+                    run_cmd(["git", "fetch", "--unshallow"], cwd=repo_dir, timeout=90)
+                    rc_co, _, err_co = run_cmd(["git", "checkout", commit_sha], cwd=repo_dir, timeout=30)
                 if rc_co != 0:
                     failures.append(f"git checkout {commit_sha} failed: {err_co[:200]}")
                 else:
@@ -610,13 +892,17 @@ def main():
             warnings.extend(audit_res["warnings"])
 
         docker_ok = audit_res["docker_result"].get("ok")
-        docker_verified = bool(audit_res["docker_result"].get("executed") and docker_ok is True)
+        docker_verified = bool(
+            audit_res["docker_result"].get("executed")
+            and docker_ok is True
+            and (args.no_verify_script or audit_res["docker_result"].get("verify_script") is not None)
+        )
 
+        # Binary hard-gate policy: mirror platform critic.score directly (NO artificial +0.5 inflation).
         if args.judge_score is not None:
             computed_score = round(float(args.judge_score), 2)
         elif isinstance(critic_score, (int, float)):
-            bonus = 0.5 if (docker_verified and len(warnings) == 0 and len(failures) == 0) else 0.0
-            computed_score = round(min(10.0, float(critic_score) + bonus), 2)
+            computed_score = round(float(critic_score), 2)
         else:
             computed_score = 0.0
 
@@ -666,6 +952,7 @@ def main():
 
         res = {
             "ok": passed_all,
+            "gate_status": "PASS" if passed_all else "FAIL",
             "pid": args.pid,
             "account_id": args.account_id,
             "repo_url": repo_url,
@@ -675,6 +962,8 @@ def main():
             "would_pass": would_pass,
             "manifest_path": audit_res["manifest_path"],
             "provenance_doc": audit_res["provenance_doc"],
+            "dual_impl_summary": audit_res.get("dual_impl_summary"),
+            "mutation_summary": audit_res.get("mutation_summary"),
             "report_sim": audit_res["sim_report"].get("maxCrossAccountSimilarity"),
             "code_sim": audit_res["sim_code"].get("maxCrossAccountSimilarity"),
             "spdx_summary": audit_res["spdx_summary"],
